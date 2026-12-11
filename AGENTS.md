@@ -4,7 +4,7 @@ Guidance for coding agents (and humans) working in this repository.
 
 ## What this is
 
-`@maolon/pi-simple-compact` is a Pi extension package. It customizes **only** compaction: which model writes the
+`pi-tinkerer-compactor` is a Pi extension package. It customizes **only** compaction: which model writes the
 summary, with which prompt, and through which typed pipeline. With no configuration it returns nothing from
 `session_before_compact` and Pi compacts natively. Start with `README.md`. The entry point is `src/index.ts`.
 

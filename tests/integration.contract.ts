@@ -23,15 +23,15 @@ import type {
   SessionCompactFailedEvent,
 } from "@earendil-works/pi-coding-agent";
 import { getSessionProfile } from "../src/config.ts";
-import { registerSimpleCompact } from "../src/index.ts";
+import { registerTinkererCompactor } from "../src/index.ts";
 import type { NonLlmReducer } from "../src/pipeline.ts";
 
-function simpleCompactExtension(paths: { cwd: string; agentDir: string }, reducers?: Record<string, NonLlmReducer>): InlineExtension {
+function compactorExtension(paths: { cwd: string; agentDir: string }, reducers?: Record<string, NonLlmReducer>): InlineExtension {
   return {
-    name: "simple-compact-integrated",
+    name: "tinkerer-compactor-integrated",
     hidden: true,
     factory(pi: ExtensionAPI) {
-      registerSimpleCompact(pi, undefined, { agentDir: paths.agentDir, reducers });
+      registerTinkererCompactor(pi, undefined, { agentDir: paths.agentDir, reducers });
     },
   };
 }
@@ -40,7 +40,7 @@ async function writeProfile(cwd: string, profile: unknown, withSettingsCompanion
   const piDir = join(cwd, ".pi");
   await mkdir(piDir, { recursive: true });
   if (withSettingsCompanion) await writeFile(join(piDir, "settings.json"), "{}", "utf8");
-  await writeFile(join(piDir, "pi-simple-compact.json"), JSON.stringify(profile), "utf8");
+  await writeFile(join(piDir, "pi-tinkerer-compactor.json"), JSON.stringify(profile), "utf8");
 }
 
 function appendToolCall(
@@ -120,7 +120,7 @@ function registerCompactAndObserver(paths: { cwd: string; agentDir: string }, ca
         if (callbacks.compactFailed) pi.on("session_compact_failed", callbacks.compactFailed);
       },
     },
-    simpleCompactExtension(paths, reducers),
+    compactorExtension(paths, reducers),
   ];
 }
 
@@ -222,7 +222,7 @@ test("two consecutive model-only split compactions keep source labels in Pi's vi
 test("a compact profile thinkingLevel reaches the fake alternate summarizer while chat thinking stays off", async () => {
   const harness = await createOfflineCompactionHarness({
     keepRecentTokens: 8,
-    createExtensions: (paths) => [simpleCompactExtension(paths)],
+    createExtensions: (paths) => [compactorExtension(paths)],
   });
 
   try {
@@ -266,7 +266,7 @@ test("actual AgentSession ignores a lone project compact file and an untrusted p
     const harness = await createOfflineCompactionHarness({
       keepRecentTokens: 8,
       projectTrusted: true,
-      createExtensions: (paths) => [simpleCompactExtension(paths)],
+      createExtensions: (paths) => [compactorExtension(paths)],
     });
     try {
       await writeProfile(harness.cwd, { default: { model: `${OFFLINE_SUMMARIZER_PROVIDER_ID}/${OFFLINE_SUMMARIZER_MODEL_ID}` } }, false);
@@ -290,7 +290,7 @@ test("actual AgentSession ignores a lone project compact file and an untrusted p
     const harness = await createOfflineCompactionHarness({
       keepRecentTokens: 8,
       projectTrusted: false,
-      createExtensions: (paths) => [simpleCompactExtension(paths)],
+      createExtensions: (paths) => [compactorExtension(paths)],
     });
     try {
       await writeProfile(harness.cwd, { default: { model: `${OFFLINE_SUMMARIZER_PROVIDER_ID}/${OFFLINE_SUMMARIZER_MODEL_ID}` } }, true);
@@ -374,7 +374,7 @@ test("actual typed pipeline supports repeated AgentSession compactions, previous
 test("a persisted session profile restores into a fresh AgentSession and its reset resumes inheritance", async () => {
   const original = await createOfflineCompactionHarness({
     projectTrusted: true,
-    createExtensions: (paths) => [simpleCompactExtension(paths)],
+    createExtensions: (paths) => [compactorExtension(paths)],
   });
   let restored: Awaited<ReturnType<typeof createOfflineCompactionHarness>> | undefined;
   try {
@@ -391,7 +391,7 @@ test("a persisted session profile restores into a fresh AgentSession and its res
     restored = await createOfflineCompactionHarness({
       projectTrusted: true,
       sessionEntries: persisted,
-      createExtensions: (paths) => [simpleCompactExtension(paths)],
+      createExtensions: (paths) => [compactorExtension(paths)],
     });
     await writeProfile(restored.cwd, {
       default: { mode: "native" },

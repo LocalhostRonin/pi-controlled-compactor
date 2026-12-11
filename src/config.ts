@@ -3,8 +3,8 @@ import { constants } from "node:fs";
 import { join } from "node:path";
 import type { CompactThinkingLevel, HistoryKind, PipelineOptions, PipelineRoute } from "./pipeline.ts";
 
-export const CONFIG_FILE_NAME = "pi-simple-compact.json";
-export const SESSION_PROFILE_ENTRY = "pi-simple-compact:profile";
+export const CONFIG_FILE_NAME = "pi-tinkerer-compactor.json";
+export const SESSION_PROFILE_ENTRY = "pi-tinkerer-compactor:profile";
 
 export interface CompactProfile {
   /** Exact provider/modelId used for compaction only. */

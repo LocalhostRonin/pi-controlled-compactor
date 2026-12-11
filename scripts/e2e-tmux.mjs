@@ -40,7 +40,7 @@ class PiSession {
   }
 
   writeConfig(config) {
-    writeFileSync(join(this.agentDir, "pi-simple-compact.json"), typeof config === "string" ? config : JSON.stringify(config, null, 2));
+    writeFileSync(join(this.agentDir, "pi-tinkerer-compactor.json"), typeof config === "string" ? config : JSON.stringify(config, null, 2));
   }
 
   async start({ continueSession = false } = {}) {
@@ -244,7 +244,7 @@ const scenarios = {
     await pi.start();
     await pi.type("/compact-idle on 1");
     await pi.waitForPane((pane) => pane.includes("Idle compaction for all chats: on, after 1 min idle"), "the /compact-idle notice");
-    const written = JSON.parse(readFileSync(join(pi.agentDir, "pi-simple-compact.json"), "utf8"));
+    const written = JSON.parse(readFileSync(join(pi.agentDir, "pi-tinkerer-compactor.json"), "utf8"));
     assert(written.default.model === "e2e-summary/summary", "the command keeps the other global settings");
     assert(written.default.idleCompact.enabled === true && written.default.idleCompact.afterIdleMinutes === 1, "the command writes the global idle setting");
     await seed(pi);

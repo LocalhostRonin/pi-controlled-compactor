@@ -55,7 +55,7 @@ export function createCompactReducerRegistry(custom: Record<string, NonLlmReduce
   return Object.freeze(registry);
 }
 
-export interface SimpleCompactOptions {
+export interface TinkererCompactorOptions {
   agentDir?: string;
   /** Trusted local functions. JSON profiles can reference these names but cannot load code. */
   reducers?: Record<string, NonLlmReducer>;
@@ -142,7 +142,7 @@ function configErrorMessage(error: unknown): string {
 function reportConfiguredFailure(context: ExtensionContext, message: string, level: "error" | "warning" | "info" = "error"): void {
   try {
     if (context.hasUI) context.ui.notify(message, level);
-    else console.error(`[pi-simple-compact] ${message}`);
+    else console.error(`[pi-tinkerer-compactor] ${message}`);
   } catch {
     // Diagnostics must not turn a fail-closed cancellation into an implicit native fallback.
   }
@@ -262,10 +262,10 @@ async function idleCommand(args: string, context: ExtensionCommandContext, agent
   }
 }
 
-export function registerSimpleCompact(
+export function registerTinkererCompactor(
   pi: ExtensionAPI,
   adapter: CompactSummaryAdapter = promptSummaryAdapter,
-  options: SimpleCompactOptions = {},
+  options: TinkererCompactorOptions = {},
 ): void {
   const agentDir = options.agentDir ?? getAgentDir();
   const reducers = createCompactReducerRegistry(options.reducers);
@@ -347,7 +347,7 @@ export function registerSimpleCompact(
   pi.on("model_select", () => idle.cancel());
 
   pi.registerCommand("compact-profile", {
-    description: "Set or clear the current session's simple-compact profile",
+    description: "Set or clear the current session's tinkerer-compactor profile",
     handler: async (args, context) => setSessionProfile(args, context, pi, agentDir),
   });
 
@@ -363,5 +363,5 @@ export function registerSimpleCompact(
 }
 
 export default function (pi: ExtensionAPI): void {
-  registerSimpleCompact(pi);
+  registerTinkererCompactor(pi);
 }

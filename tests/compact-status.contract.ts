@@ -12,14 +12,14 @@ import {
 } from "./offline-compaction-harness.ts";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { registerSimpleCompact } from "../src/index.ts";
+import { registerTinkererCompactor } from "../src/index.ts";
 
-function simpleCompactExtension(paths: { agentDir: string }): InlineExtension {
+function compactorExtension(paths: { agentDir: string }): InlineExtension {
   return {
-    name: "simple-compact-status-integrated",
+    name: "tinkerer-compactor-status-integrated",
     hidden: true,
     factory(pi: ExtensionAPI) {
-      registerSimpleCompact(pi, undefined, { agentDir: paths.agentDir });
+      registerTinkererCompactor(pi, undefined, { agentDir: paths.agentDir });
     },
   };
 }
@@ -28,7 +28,7 @@ async function writeProfile(cwd: string, profile: unknown): Promise<void> {
   const piDir = join(cwd, ".pi");
   await mkdir(piDir, { recursive: true });
   await writeFile(join(piDir, "settings.json"), "{}", "utf8");
-  await writeFile(join(piDir, "pi-simple-compact.json"), JSON.stringify(profile), "utf8");
+  await writeFile(join(piDir, "pi-tinkerer-compactor.json"), JSON.stringify(profile), "utf8");
 }
 
 interface UICall {
@@ -81,7 +81,7 @@ async function bindMode(harness: Awaited<ReturnType<typeof createOfflineCompacti
 test("a real configured manual compact shows a TUI status only while running", async () => {
   const harness = await createOfflineCompactionHarness({
     keepRecentTokens: 8,
-    createExtensions: (paths) => [simpleCompactExtension(paths)],
+    createExtensions: (paths) => [compactorExtension(paths)],
   });
   try {
     await writeProfile(harness.cwd, { default: { model: `${OFFLINE_SUMMARIZER_PROVIDER_ID}/${OFFLINE_SUMMARIZER_MODEL_ID}` } });
@@ -100,8 +100,8 @@ test("a real configured manual compact shows a TUI status only while running", a
     assert.equal(getCompactionEntries(harness).at(-1)?.fromHook, true);
     assert.ok(result.summary.includes("CONFIGURED_SUMMARIZER_HISTORY_SUMMARY"));
     assert.deepEqual(calls, [
-      { method: "setStatus", args: ["pi-simple-compact", `Manual compact (${OFFLINE_SUMMARIZER_MODEL_ID})`] },
-      { method: "setStatus", args: ["pi-simple-compact", undefined] },
+      { method: "setStatus", args: ["pi-tinkerer-compactor", `Manual compact (${OFFLINE_SUMMARIZER_MODEL_ID})`] },
+      { method: "setStatus", args: ["pi-tinkerer-compactor", undefined] },
     ]);
   } finally {
     await harness.close();
@@ -111,7 +111,7 @@ test("a real configured manual compact shows a TUI status only while running", a
 test("a native zero-config compact never shows an extension status, even in TUI mode", async () => {
   const harness = await createOfflineCompactionHarness({
     keepRecentTokens: 8,
-    createExtensions: (paths) => [simpleCompactExtension(paths)],
+    createExtensions: (paths) => [compactorExtension(paths)],
   });
   try {
     const { calls } = await bindMode(harness, "tui");
@@ -134,7 +134,7 @@ test("a native zero-config compact never shows an extension status, even in TUI 
 test("noninteractive print mode runs the configured compaction without any TUI status", async () => {
   const harness = await createOfflineCompactionHarness({
     keepRecentTokens: 8,
-    createExtensions: (paths) => [simpleCompactExtension(paths)],
+    createExtensions: (paths) => [compactorExtension(paths)],
   });
   try {
     await writeProfile(harness.cwd, { default: { model: `${OFFLINE_SUMMARIZER_PROVIDER_ID}/${OFFLINE_SUMMARIZER_MODEL_ID}` } });
@@ -158,7 +158,7 @@ test("noninteractive print mode runs the configured compaction without any TUI s
 test("a fail-closed configured failure clears the status without a success notice", async () => {
   const harness = await createOfflineCompactionHarness({
     keepRecentTokens: 8,
-    createExtensions: (paths) => [simpleCompactExtension(paths)],
+    createExtensions: (paths) => [compactorExtension(paths)],
   });
   try {
     await writeProfile(harness.cwd, { default: { prompt: "summarize {{conversation}}" } });
@@ -174,8 +174,8 @@ test("a fail-closed configured failure clears the status without a success notic
 
     const statusCalls = calls.filter((call) => call.method === "setStatus");
     assert.deepEqual(statusCalls, [
-      { method: "setStatus", args: ["pi-simple-compact", `Manual compact (${OFFLINE_MODEL_ID})`] },
-      { method: "setStatus", args: ["pi-simple-compact", undefined] },
+      { method: "setStatus", args: ["pi-tinkerer-compactor", `Manual compact (${OFFLINE_MODEL_ID})`] },
+      { method: "setStatus", args: ["pi-tinkerer-compactor", undefined] },
     ]);
     const notified = calls.filter((call) => call.method === "notify").map((call) => call.args.join(" "));
     assert.equal(notified.length, 1);

@@ -22,15 +22,15 @@ import type {
   SessionCompactEvent,
   SessionCompactFailedEvent,
 } from "@earendil-works/pi-coding-agent";
-import { registerSimpleCompact } from "../src/index.ts";
+import { registerTinkererCompactor } from "../src/index.ts";
 import type { NonLlmReducer } from "../src/pipeline.ts";
 
-function createSimpleCompactExtension(paths: { cwd: string; agentDir: string }, reducers?: Record<string, NonLlmReducer>) {
+function createCompactorExtension(paths: { cwd: string; agentDir: string }, reducers?: Record<string, NonLlmReducer>) {
   return {
-    name: "simple-compact-integration-test",
+    name: "tinkerer-compactor-integration-test",
     hidden: true,
     factory(pi: ExtensionAPI) {
-      registerSimpleCompact(pi, undefined, { agentDir: paths.agentDir, reducers });
+      registerTinkererCompactor(pi, undefined, { agentDir: paths.agentDir, reducers });
     },
   } satisfies InlineExtension;
 }
@@ -39,7 +39,7 @@ async function writeProjectProfile(harness: { cwd: string }, profile: unknown, s
   const piDir = join(harness.cwd, ".pi");
   await mkdir(piDir, { recursive: true });
   if (settingsCompanion) await writeFile(join(piDir, "settings.json"), "{}", "utf8");
-  await writeFile(join(piDir, "pi-simple-compact.json"), JSON.stringify(profile), "utf8");
+  await writeFile(join(piDir, "pi-tinkerer-compactor.json"), JSON.stringify(profile), "utf8");
 }
 
 function appendToolCall(harness: Awaited<ReturnType<typeof createOfflineCompactionHarness>>, id: string, toolName: string, path: string): string {

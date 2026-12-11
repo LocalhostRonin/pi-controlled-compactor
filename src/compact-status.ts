@@ -1,7 +1,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 /** Footer status key under which this extension publishes its transient compact indicator. */
-export const COMPACT_STATUS_KEY = "pi-simple-compact";
+export const COMPACT_STATUS_KEY = "pi-tinkerer-compactor";
 
 /** Prefix used for automatic threshold/overflow compaction. */
 export const AUTO_COMPACT_LABEL = "Auto compact";

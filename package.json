@@ -1,5 +1,5 @@
 {
-  "name": "pi-tinkerer-compactor",
+  "name": "pi-controlled-compactor",
   "version": "0.1.0",
   "description": "Tinker with how Pi compacts: pick the summarizer model, prompt and pipeline, compact idle sessions, and let the chat model brief a cheaper summarizer.",
   "keywords": [

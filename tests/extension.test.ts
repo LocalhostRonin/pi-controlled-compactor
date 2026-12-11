@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { registerTinkererCompactor } from "../src/index.ts";
+import { registerControlledCompactor } from "../src/index.ts";
 import { SESSION_PROFILE_ENTRY } from "../src/config.ts";
 
 type ExtensionMode = ExtensionContext["mode"];
@@ -82,7 +82,7 @@ function event(overrides: Record<string, unknown> = {}) {
 }
 
 async function fixture(options: { projectTrusted?: boolean; mode?: ExtensionMode } = {}) {
-  const root = await mkdtemp(join(tmpdir(), "tinkerer-compactor-"));
+  const root = await mkdtemp(join(tmpdir(), "controlled-compactor-"));
   cleanups.push(() => rm(root, { recursive: true, force: true }));
   const cwd = join(root, "project");
   const agentDir = join(root, "agent");
@@ -140,7 +140,7 @@ async function fixture(options: { projectTrusted?: boolean; mode?: ExtensionMode
     registerCommand: vi.fn((name: string, registered: typeof command) => { commands.set(name, registered!); }),
     appendEntry: vi.fn((customType: string, data: unknown) => appendedEntries.push({ customType, data })),
   } as unknown as ExtensionAPI;
-  registerTinkererCompactor(api, undefined, { agentDir });
+  registerControlledCompactor(api, undefined, { agentDir });
   command = commands.get("compact-profile");
   if (!beforeCompact || !command) throw new Error("Extension did not register its compact hook and command");
 
@@ -168,14 +168,14 @@ async function fixture(options: { projectTrusted?: boolean; mode?: ExtensionMode
 
 async function writeUserConfig(agentDir: string, config: unknown): Promise<void> {
   await mkdir(agentDir, { recursive: true });
-  await writeFile(join(agentDir, "pi-tinkerer-compactor.json"), JSON.stringify(config), "utf8");
+  await writeFile(join(agentDir, "pi-controlled-compactor.json"), JSON.stringify(config), "utf8");
 }
 
 async function writeProjectConfig(cwd: string, config: unknown, settingsCompanion = true): Promise<void> {
   const dir = join(cwd, ".pi");
   await mkdir(dir, { recursive: true });
   if (settingsCompanion) await writeFile(join(dir, "settings.json"), "{}", "utf8");
-  await writeFile(join(dir, "pi-tinkerer-compactor.json"), JSON.stringify(config), "utf8");
+  await writeFile(join(dir, "pi-controlled-compactor.json"), JSON.stringify(config), "utf8");
 }
 
 describe("compact-only extension", () => {
@@ -203,7 +203,7 @@ describe("compact-only extension", () => {
     await writeProjectConfig(fx.cwd, { default: { model: "other/summarizer" } });
 
     await expect(fx.beforeCompact(event(), fx.context)).resolves.toBeUndefined();
-    await writeFile(join(fx.cwd, ".pi", "pi-tinkerer-compactor.json"), "{invalid", "utf8");
+    await writeFile(join(fx.cwd, ".pi", "pi-controlled-compactor.json"), "{invalid", "utf8");
     await expect(fx.beforeCompact(event(), fx.context)).resolves.toBeUndefined();
     expect(fx.modelRegistry.find).not.toHaveBeenCalled();
     expect(fx.modelRegistry.streamSimple).not.toHaveBeenCalled();
@@ -243,14 +243,14 @@ describe("compact-only extension", () => {
     const dir = join(fx.cwd, ".pi");
     await mkdir(dir, { recursive: true });
     await writeFile(join(dir, "settings.json"), "{}", "utf8");
-    await writeFile(join(dir, "pi-tinkerer-compactor.json"), "{invalid SECRET-LOOKING-CONTENT", "utf8");
+    await writeFile(join(dir, "pi-controlled-compactor.json"), "{invalid SECRET-LOOKING-CONTENT", "utf8");
     const diagnostic = vi.spyOn(console, "error").mockImplementation(() => undefined);
 
     await expect(fx.beforeCompact(event(), fx.context)).resolves.toEqual({ cancel: true });
     expect(fx.modelRegistry.streamSimple).not.toHaveBeenCalled();
     expect(diagnostic).toHaveBeenCalledOnce();
     const message = String(diagnostic.mock.calls[0]![0]);
-    expect(message).toMatch(/^\[pi-tinkerer-compactor\] Compaction profile configuration is invalid: .*pi-tinkerer-compactor\.json is not valid JSON \(line 1, column 2\)\./);
+    expect(message).toMatch(/^\[pi-controlled-compactor\] Compaction profile configuration is invalid: .*pi-controlled-compactor\.json is not valid JSON \(line 1, column 2\)\./);
     expect(message).toContain("/compact-profile native");
     expect(message).not.toContain("SECRET-LOOKING-CONTENT");
     expect(message).not.toContain("invalid S");
@@ -261,7 +261,7 @@ describe("compact-only extension", () => {
     const dir = join(fx.cwd, ".pi");
     await mkdir(dir, { recursive: true });
     await writeFile(join(dir, "settings.json"), "{}", "utf8");
-    await writeFile(join(dir, "pi-tinkerer-compactor.json"), "{invalid", "utf8");
+    await writeFile(join(dir, "pi-controlled-compactor.json"), "{invalid", "utf8");
     const diagnostic = vi.spyOn(console, "error").mockImplementation(() => undefined);
     fx.sessionEntries.push({ type: "custom", customType: SESSION_PROFILE_ENTRY, data: { version: 1, profile: "native" } });
 
@@ -801,7 +801,7 @@ describe("compact activity status", () => {
     fx.modelRegistry.streamSimple = vi.fn(() => ({ result: () => gated }));
 
     const operation = fx.beforeCompact(event({ reason: "threshold" }), fx.context);
-    await vi.waitFor(() => expect(fx.ui.setStatus).toHaveBeenCalledWith("pi-tinkerer-compactor", "Auto compact (summarizer)"));
+    await vi.waitFor(() => expect(fx.ui.setStatus).toHaveBeenCalledWith("pi-controlled-compactor", "Auto compact (summarizer)"));
     expect(fx.ui.setStatus).toHaveBeenCalledTimes(1);
 
     release(assistantResponse("delayed native-prompt summary"));
@@ -819,10 +819,10 @@ describe("compact activity status", () => {
 
     const result = await fx.beforeCompact(event({ reason: "manual" }), fx.context) as { compaction: { summary: string } };
     expect(fx.ui.setStatus).toHaveBeenCalledTimes(1);
-    expect(fx.ui.setStatus).toHaveBeenCalledWith("pi-tinkerer-compactor", "Manual compact (summarizer)");
+    expect(fx.ui.setStatus).toHaveBeenCalledWith("pi-controlled-compactor", "Manual compact (summarizer)");
 
     await emit(fx, "session_compact", compactEvent(result.compaction.summary, true, "manual"));
-    expect(fx.ui.setStatus).toHaveBeenLastCalledWith("pi-tinkerer-compactor", undefined);
+    expect(fx.ui.setStatus).toHaveBeenLastCalledWith("pi-controlled-compactor", undefined);
     expect(fx.ui.setStatus).toHaveBeenCalledTimes(2);
     expect(fx.ui.notify).not.toHaveBeenCalled();
   });
@@ -833,7 +833,7 @@ describe("compact activity status", () => {
     fx.streams.push(assistantResponse("earlier configured summary"));
     const result = await fx.beforeCompact(event(), fx.context) as { compaction: { summary: string } };
     await emit(fx, "session_compact", compactEvent(result.compaction.summary, true));
-    expect(fx.ui.setStatus).toHaveBeenLastCalledWith("pi-tinkerer-compactor", undefined);
+    expect(fx.ui.setStatus).toHaveBeenLastCalledWith("pi-controlled-compactor", undefined);
 
     await writeProjectConfig(fx.cwd, { default: { mode: "native" } });
     await expect(fx.beforeCompact(event({ reason: "threshold" }), fx.context)).resolves.toBeUndefined();
@@ -849,9 +849,9 @@ describe("compact activity status", () => {
     fx.completions.push(assistantResponse("replacement-prompt summary"));
 
     const result = await fx.beforeCompact(event({ reason: "overflow" }), fx.context) as { compaction: { summary: string } };
-    expect(fx.ui.setStatus).toHaveBeenCalledWith("pi-tinkerer-compactor", "Auto compact (chat-model)");
+    expect(fx.ui.setStatus).toHaveBeenCalledWith("pi-controlled-compactor", "Auto compact (chat-model)");
     await emit(fx, "session_compact", compactEvent(result.compaction.summary, true, "overflow"));
-    expect(fx.ui.setStatus).toHaveBeenLastCalledWith("pi-tinkerer-compactor", undefined);
+    expect(fx.ui.setStatus).toHaveBeenLastCalledWith("pi-controlled-compactor", undefined);
     expect(fx.ui.notify).not.toHaveBeenCalled();
   });
 
@@ -861,9 +861,9 @@ describe("compact activity status", () => {
     fx.completions.push(assistantResponse("case-sensitive model summary"));
     const mixedCaseContext = { ...fx.context, model: { ...fx.chatModel, id: "Model-MiX-2" } } as ExtensionContext;
     const result = await fx.beforeCompact(event({ reason: "threshold" }), mixedCaseContext) as { compaction: { summary: string } };
-    expect(fx.ui.setStatus).toHaveBeenCalledWith("pi-tinkerer-compactor", "Auto compact (Model-MiX-2)");
+    expect(fx.ui.setStatus).toHaveBeenCalledWith("pi-controlled-compactor", "Auto compact (Model-MiX-2)");
     await emit(fx, "session_compact", compactEvent(result.compaction.summary, true, "threshold"));
-    expect(fx.ui.setStatus).toHaveBeenLastCalledWith("pi-tinkerer-compactor", undefined);
+    expect(fx.ui.setStatus).toHaveBeenLastCalledWith("pi-controlled-compactor", undefined);
   });
 
   it("names a pipeline's single actual LLM model", async () => {
@@ -892,11 +892,11 @@ describe("compact activity status", () => {
     fx.streams.push(assistantResponse("user stage summary"), assistantResponse("assistant stage summary"));
 
     const result = await fx.beforeCompact(pipelineEvent, sdkContext) as { compaction: { summary: string } };
-    expect(fx.ui.setStatus).toHaveBeenCalledWith("pi-tinkerer-compactor", "Manual compact (summarizer)");
+    expect(fx.ui.setStatus).toHaveBeenCalledWith("pi-controlled-compactor", "Manual compact (summarizer)");
     expect(fx.modelRegistry.streamSimple).toHaveBeenCalledTimes(2);
     expect(fx.modelRegistry.streamSimple.mock.calls.every((call) => call[0] === fx.alternateModel)).toBe(true);
     await emit(fx, "session_compact", compactEvent(result.compaction.summary, true, "manual"));
-    expect(fx.ui.setStatus).toHaveBeenLastCalledWith("pi-tinkerer-compactor", undefined);
+    expect(fx.ui.setStatus).toHaveBeenLastCalledWith("pi-controlled-compactor", undefined);
     expect(fx.ui.notify).not.toHaveBeenCalled();
   });
 
@@ -970,7 +970,7 @@ describe("compact activity status", () => {
     const sdkContext = { ...fx.context, sessionManager: session } as unknown as ExtensionContext;
 
     await fx.beforeCompact(pipelineEvent, sdkContext);
-    expect(fx.ui.setStatus).toHaveBeenCalledWith("pi-tinkerer-compactor", "Auto compact (pipeline, local reducers)");
+    expect(fx.ui.setStatus).toHaveBeenCalledWith("pi-controlled-compactor", "Auto compact (pipeline, local reducers)");
     expect(fx.modelRegistry.streamSimple).not.toHaveBeenCalled();
     expect(fx.modelRegistry.complete).not.toHaveBeenCalled();
   });
@@ -981,9 +981,9 @@ describe("compact activity status", () => {
     fx.completions.push(assistantResponse("", "stop"));
 
     await expect(fx.beforeCompact(event(), fx.context)).resolves.toEqual({ cancel: true });
-    expect(fx.ui.setStatus).toHaveBeenCalledWith("pi-tinkerer-compactor", "Manual compact (chat-model)");
+    expect(fx.ui.setStatus).toHaveBeenCalledWith("pi-controlled-compactor", "Manual compact (chat-model)");
     await emit(fx, "session_compact_failed", compactFailedEvent("manual"));
-    expect(fx.ui.setStatus).toHaveBeenLastCalledWith("pi-tinkerer-compactor", undefined);
+    expect(fx.ui.setStatus).toHaveBeenLastCalledWith("pi-controlled-compactor", undefined);
     expect(fx.ui.notify.mock.calls.flat().join(" ")).not.toContain("complete");
   });
 
@@ -994,9 +994,9 @@ describe("compact activity status", () => {
     aborted.abort();
 
     await expect(fx.beforeCompact(event({ signal: aborted.signal }), fx.context)).resolves.toEqual({ cancel: true });
-    expect(fx.ui.setStatus).toHaveBeenCalledWith("pi-tinkerer-compactor", "Manual compact (summarizer)");
+    expect(fx.ui.setStatus).toHaveBeenCalledWith("pi-controlled-compactor", "Manual compact (summarizer)");
     await emit(fx, "session_compact_failed", compactFailedEvent("manual"));
-    expect(fx.ui.setStatus).toHaveBeenLastCalledWith("pi-tinkerer-compactor", undefined);
+    expect(fx.ui.setStatus).toHaveBeenLastCalledWith("pi-controlled-compactor", undefined);
     expect(fx.ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("complete"), "info");
   });
 
@@ -1006,9 +1006,9 @@ describe("compact activity status", () => {
     fx.completions.push(assistantResponse("partial", "length"));
 
     await expect(fx.beforeCompact(event({ reason: "threshold" }), fx.context)).resolves.toBeUndefined();
-    expect(fx.ui.setStatus).toHaveBeenCalledWith("pi-tinkerer-compactor", "Auto compact (chat-model)");
+    expect(fx.ui.setStatus).toHaveBeenCalledWith("pi-controlled-compactor", "Auto compact (chat-model)");
     await emit(fx, "session_compact", compactEvent("pi native summary", false, "threshold"));
-    expect(fx.ui.setStatus).toHaveBeenLastCalledWith("pi-tinkerer-compactor", undefined);
+    expect(fx.ui.setStatus).toHaveBeenLastCalledWith("pi-controlled-compactor", undefined);
     // The fallback is announced once as a warning, never as a success.
     expect(fx.ui.notify).toHaveBeenCalledOnce();
     expect(fx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("failurePolicy is native"), "warning");
@@ -1020,7 +1020,7 @@ describe("compact activity status", () => {
     fx.streams.push(assistantResponse("our summary"));
     await fx.beforeCompact(event(), fx.context);
     await emit(fx, "session_compact", compactEvent("a later extension's different summary", true, "manual"));
-    expect(fx.ui.setStatus).toHaveBeenLastCalledWith("pi-tinkerer-compactor", undefined);
+    expect(fx.ui.setStatus).toHaveBeenLastCalledWith("pi-controlled-compactor", undefined);
     expect(fx.ui.notify).not.toHaveBeenCalled();
   });
 
@@ -1034,7 +1034,7 @@ describe("compact activity status", () => {
     const operation = fx.beforeCompact(event(), fx.context);
     await vi.waitFor(() => expect(fx.ui.setStatus).toHaveBeenCalledTimes(1));
     await emit(fx, "session_shutdown", { type: "session_shutdown", reason: "reload" });
-    expect(fx.ui.setStatus).toHaveBeenLastCalledWith("pi-tinkerer-compactor", undefined);
+    expect(fx.ui.setStatus).toHaveBeenLastCalledWith("pi-controlled-compactor", undefined);
     release(assistantResponse("late summary"));
     const result = await operation as { compaction: { summary: string } };
     await emit(fx, "session_compact", compactEvent(result.compaction.summary, true, "manual"));
@@ -1081,7 +1081,7 @@ describe("compact activity status", () => {
       ...fx.context,
       ui: brokenCompletionUi,
     } as unknown as ExtensionContext)).not.toThrow();
-    expect(brokenCompletionUi.setStatus).toHaveBeenCalledWith("pi-tinkerer-compactor", undefined);
+    expect(brokenCompletionUi.setStatus).toHaveBeenCalledWith("pi-controlled-compactor", undefined);
   });
 });
 
@@ -1124,7 +1124,7 @@ describe("idle compaction after the prompt cache goes cold", () => {
     fx.streams.push(assistantResponse("idle summary"));
     const result = await fx.beforeCompact(event({ reason: "manual" }), fx.context) as { compaction: { summary: string } };
     expect(result.compaction.summary).toContain("idle summary");
-    expect(fx.ui.setStatus).toHaveBeenCalledWith("pi-tinkerer-compactor", "Idle compact (summarizer)");
+    expect(fx.ui.setStatus).toHaveBeenCalledWith("pi-controlled-compactor", "Idle compact (summarizer)");
     vi.advanceTimersByTime(24 * 60 * 60_000);
     expect(fx.compact).toHaveBeenCalledTimes(1);
   });
@@ -1187,7 +1187,7 @@ describe("idle compaction after the prompt cache goes cold", () => {
   it("/compact-idle on|off writes only the global default and keeps every other setting", async () => {
     const fx = await idleFixture();
     const run = (args: string) => fx.commands.get("compact-idle")!.handler(args, fx.context as never);
-    const file = join(fx.agentDir, "pi-tinkerer-compactor.json");
+    const file = join(fx.agentDir, "pi-controlled-compactor.json");
     const read = async () => JSON.parse(await readFile(file, "utf8"));
 
     await run("on");
@@ -1229,7 +1229,7 @@ describe("idle compaction after the prompt cache goes cold", () => {
     const fx = await idleFixture();
     const run = (args: string) => fx.commands.get("compact-idle")!.handler(args, fx.context as never);
     await mkdir(fx.agentDir, { recursive: true });
-    const file = join(fx.agentDir, "pi-tinkerer-compactor.json");
+    const file = join(fx.agentDir, "pi-controlled-compactor.json");
     await writeFile(file, "{ broken", "utf8");
     await run("on");
     expect(await readFile(file, "utf8")).toBe("{ broken");

@@ -11,14 +11,14 @@ import {
   OFFLINE_SUMMARIZER_PROVIDER_ID,
 } from "./offline-compaction-harness.ts";
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
-import { registerTinkererCompactor } from "../src/index.ts";
+import { registerControlledCompactor } from "../src/index.ts";
 
 function extension(paths: { cwd: string; agentDir: string }): InlineExtension {
   return {
     name: "compact-pipeline-model-fallback-test",
     hidden: true,
     factory(pi: ExtensionAPI) {
-      registerTinkererCompactor(pi, undefined, { agentDir: paths.agentDir });
+      registerControlledCompactor(pi, undefined, { agentDir: paths.agentDir });
     },
   };
 }
@@ -32,7 +32,7 @@ test("nested pipeline inherits the profile top-level model as its LLM-stage fall
     const piDir = join(harness.cwd, ".pi");
     await mkdir(piDir, { recursive: true });
     await writeFile(join(piDir, "settings.json"), "{}", "utf8");
-    await writeFile(join(piDir, "pi-tinkerer-compactor.json"), JSON.stringify({
+    await writeFile(join(piDir, "pi-controlled-compactor.json"), JSON.stringify({
       default: {
         model: `${OFFLINE_SUMMARIZER_PROVIDER_ID}/${OFFLINE_SUMMARIZER_MODEL_ID}`,
         pipeline: { routes: { user: { prompt: "Preserve this user request." } } },

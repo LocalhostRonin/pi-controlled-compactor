@@ -1,11 +1,11 @@
-# pi-tinkerer-compactor
+# pi-controlled-compactor
 
 Choose the model, the prompt and the pipeline [Pi](https://pi.dev) uses when it compacts a session, and optionally
 compact an idle session once its prompt cache has gone cold. Nothing else changes. With no configuration this
 extension does nothing at all: Pi compacts exactly as it always does.
 
 ```bash
-pi install npm:pi-tinkerer-compactor
+pi install npm:pi-controlled-compactor
 ```
 
 ## Why
@@ -23,7 +23,7 @@ current chat model and its built-in prompt. That is a good default, but sometime
   [Idle compaction](#idle-compaction) compacts the session while it sits idle after the cache has gone cold, so you
   come back to a short summary instead. Turn it on with `/compact-idle on`.
 
-pi-tinkerer-compactor does this **only inside compaction**. It never changes your chat model, thinking level, Pi's own
+pi-controlled-compactor does this **only inside compaction**. It never changes your chat model, thinking level, Pi's own
 trigger thresholds, tools, session history, `/tree` branch summaries or any other hook. The one trigger it adds,
 idle compaction, is off until you turn it on.
 
@@ -56,11 +56,11 @@ an ordinary Pi compaction entry.
 ## Install
 
 ```bash
-pi install npm:pi-tinkerer-compactor
+pi install npm:pi-controlled-compactor
 ```
 
 Use `-l` to install into the current project (`.pi/settings.json`) instead of your personal settings, or try it
-for one run with `pi -e npm:pi-tinkerer-compactor`. Pin versions with `npm:pi-tinkerer-compactor@0.2.0`.
+for one run with `pi -e npm:pi-controlled-compactor`. Pin versions with `npm:pi-controlled-compactor@0.2.0`.
 
 Nothing changes until you add a profile.
 
@@ -68,7 +68,7 @@ Nothing changes until you add a profile.
 
 Chat with an expensive model and compact with a fast, cheap one. For example, while you chat with
 `openai-codex/gpt-6-astra`, let `google/gemini-3.8-flash` write the summaries. Create
-`~/.pi/agent/pi-tinkerer-compactor.json`:
+`~/.pi/agent/pi-controlled-compactor.json`:
 
 ```json
 {
@@ -103,8 +103,8 @@ Profiles live in JSON files:
 
 | File | Read when |
 |---|---|
-| `~/.pi/agent/pi-tinkerer-compactor.json` (or `$PI_CODING_AGENT_DIR/pi-tinkerer-compactor.json`) | always |
-| `<project>/.pi/pi-tinkerer-compactor.json` | only when Pi trusts the project **and** `<project>/.pi/settings.json` exists |
+| `~/.pi/agent/pi-controlled-compactor.json` (or `$PI_CODING_AGENT_DIR/pi-controlled-compactor.json`) | always |
+| `<project>/.pi/pi-controlled-compactor.json` | only when Pi trusts the project **and** `<project>/.pi/settings.json` exists |
 
 A project file on its own cannot opt itself in: Pi must have granted project trust, and the project must have the
 Pi settings file that trust covers.
@@ -258,22 +258,22 @@ reducer section repeats that context. JSON configuration can only name reducers.
 #### Custom reducers
 
 Trusted local code can register more reducers. Write your own Pi extension or package that depends on
-`pi-tinkerer-compactor` through npm and calls `registerTinkererCompactor` with them:
+`pi-controlled-compactor` through npm and calls `registerControlledCompactor` with them:
 
 ```ts
-import { registerTinkererCompactor, type NonLlmReducer } from "pi-tinkerer-compactor";
+import { registerControlledCompactor, type NonLlmReducer } from "pi-controlled-compactor";
 
 const errorsOnly: NonLlmReducer = (input, _shared, signal) => {
   signal.throwIfAborted();
   return input.items.filter((item) => item.isError).map((item) => item.text).join("\n") || "No errors.";
 };
 
-export default (pi) => registerTinkererCompactor(pi, undefined, { reducers: { "errors-only": errorsOnly } });
+export default (pi) => registerControlledCompactor(pi, undefined, { reducers: { "errors-only": errorsOnly } });
 ```
 
 Load only that extension. Do not also `pi install` this package, or two copies register the same hook and command.
 If you must install both, disable this package's own entry in Pi settings with
-`{ "source": "npm:pi-tinkerer-compactor", "extensions": [] }`. Reducer names cannot collide with built-ins.
+`{ "source": "npm:pi-controlled-compactor", "extensions": [] }`. Reducer names cannot collide with built-ins.
 
 ## Idle compaction
 
@@ -291,7 +291,7 @@ The quickest way to turn it on for all chats is a command:
 
 | Command | Effect |
 |---|---|
-| `/compact-idle on [minutes]` | Turns it on in `~/.pi/agent/pi-tinkerer-compactor.json` (`default.idleCompact`), optionally with a new wait. |
+| `/compact-idle on [minutes]` | Turns it on in `~/.pi/agent/pi-controlled-compactor.json` (`default.idleCompact`), optionally with a new wait. |
 | `/compact-idle off` | Turns it off there. Your minutes and token floor stay in the file for the next `on`. |
 | `/compact-idle` or `/compact-idle status` | Shows the global setting and what applies to this session, naming any model or session setting that overrides it. |
 

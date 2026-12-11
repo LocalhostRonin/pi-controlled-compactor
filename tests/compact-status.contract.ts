@@ -12,14 +12,14 @@ import {
 } from "./offline-compaction-harness.ts";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { registerTinkererCompactor } from "../src/index.ts";
+import { registerControlledCompactor } from "../src/index.ts";
 
 function compactorExtension(paths: { agentDir: string }): InlineExtension {
   return {
-    name: "tinkerer-compactor-status-integrated",
+    name: "controlled-compactor-status-integrated",
     hidden: true,
     factory(pi: ExtensionAPI) {
-      registerTinkererCompactor(pi, undefined, { agentDir: paths.agentDir });
+      registerControlledCompactor(pi, undefined, { agentDir: paths.agentDir });
     },
   };
 }
@@ -28,7 +28,7 @@ async function writeProfile(cwd: string, profile: unknown): Promise<void> {
   const piDir = join(cwd, ".pi");
   await mkdir(piDir, { recursive: true });
   await writeFile(join(piDir, "settings.json"), "{}", "utf8");
-  await writeFile(join(piDir, "pi-tinkerer-compactor.json"), JSON.stringify(profile), "utf8");
+  await writeFile(join(piDir, "pi-controlled-compactor.json"), JSON.stringify(profile), "utf8");
 }
 
 interface UICall {
@@ -100,8 +100,8 @@ test("a real configured manual compact shows a TUI status only while running", a
     assert.equal(getCompactionEntries(harness).at(-1)?.fromHook, true);
     assert.ok(result.summary.includes("CONFIGURED_SUMMARIZER_HISTORY_SUMMARY"));
     assert.deepEqual(calls, [
-      { method: "setStatus", args: ["pi-tinkerer-compactor", `Manual compact (${OFFLINE_SUMMARIZER_MODEL_ID})`] },
-      { method: "setStatus", args: ["pi-tinkerer-compactor", undefined] },
+      { method: "setStatus", args: ["pi-controlled-compactor", `Manual compact (${OFFLINE_SUMMARIZER_MODEL_ID})`] },
+      { method: "setStatus", args: ["pi-controlled-compactor", undefined] },
     ]);
   } finally {
     await harness.close();
@@ -174,8 +174,8 @@ test("a fail-closed configured failure clears the status without a success notic
 
     const statusCalls = calls.filter((call) => call.method === "setStatus");
     assert.deepEqual(statusCalls, [
-      { method: "setStatus", args: ["pi-tinkerer-compactor", `Manual compact (${OFFLINE_MODEL_ID})`] },
-      { method: "setStatus", args: ["pi-tinkerer-compactor", undefined] },
+      { method: "setStatus", args: ["pi-controlled-compactor", `Manual compact (${OFFLINE_MODEL_ID})`] },
+      { method: "setStatus", args: ["pi-controlled-compactor", undefined] },
     ]);
     const notified = calls.filter((call) => call.method === "notify").map((call) => call.args.join(" "));
     assert.equal(notified.length, 1);

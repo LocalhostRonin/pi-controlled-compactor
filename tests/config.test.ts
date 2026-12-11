@@ -196,7 +196,7 @@ describe("compact profile configuration", () => {
       const cwd = join(root, "project");
       await mkdir(agentDir, { recursive: true });
       await mkdir(join(cwd, ".pi"), { recursive: true });
-      await writeFile(join(agentDir, "pi-tinkerer-compactor.json"), "{ broken", "utf8");
+      await writeFile(join(agentDir, "pi-controlled-compactor.json"), "{ broken", "utf8");
       await writeFile(join(cwd, ".pi", "settings.json"), "{}", "utf8");
       for (let attempt = 0; attempt < 25; attempt++) {
         await expect(loadProfileConfig(agentDir, cwd, true)).rejects.toThrow("is not valid JSON");

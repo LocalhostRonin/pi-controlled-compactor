@@ -23,15 +23,15 @@ import type {
   SessionCompactFailedEvent,
 } from "@earendil-works/pi-coding-agent";
 import { getSessionProfile } from "../src/config.ts";
-import { registerTinkererCompactor } from "../src/index.ts";
+import { registerControlledCompactor } from "../src/index.ts";
 import type { NonLlmReducer } from "../src/pipeline.ts";
 
 function compactorExtension(paths: { cwd: string; agentDir: string }, reducers?: Record<string, NonLlmReducer>): InlineExtension {
   return {
-    name: "tinkerer-compactor-integrated",
+    name: "controlled-compactor-integrated",
     hidden: true,
     factory(pi: ExtensionAPI) {
-      registerTinkererCompactor(pi, undefined, { agentDir: paths.agentDir, reducers });
+      registerControlledCompactor(pi, undefined, { agentDir: paths.agentDir, reducers });
     },
   };
 }
@@ -40,7 +40,7 @@ async function writeProfile(cwd: string, profile: unknown, withSettingsCompanion
   const piDir = join(cwd, ".pi");
   await mkdir(piDir, { recursive: true });
   if (withSettingsCompanion) await writeFile(join(piDir, "settings.json"), "{}", "utf8");
-  await writeFile(join(piDir, "pi-tinkerer-compactor.json"), JSON.stringify(profile), "utf8");
+  await writeFile(join(piDir, "pi-controlled-compactor.json"), JSON.stringify(profile), "utf8");
 }
 
 function appendToolCall(

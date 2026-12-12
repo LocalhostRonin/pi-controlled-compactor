@@ -1,8 +1,11 @@
 /**
- * Plain-data stand-ins for what pi hands the compactor and what a summarizer model answers, shared by the node cases.
+ * Plain-data stand-ins for what pi hands the compactor and what a summarizer model answers, the one definition shared
+ * by the vitest file and the node cases.
  */
 
-export function fakeModel(provider, id, overrides = {}) {
+type Handler = (event: unknown, context: unknown) => unknown;
+
+export function fakeModel(provider: string, id: string, overrides: Record<string, unknown> = {}) {
   return {
     provider,
     id,
@@ -28,7 +31,7 @@ export function usage(input = 12, output = 4) {
   };
 }
 
-export function assistantResponse(text, stopReason = "stop", content = undefined) {
+export function assistantResponse(text: string, stopReason: string = "stop", content?: unknown[]) {
   return {
     role: "assistant",
     content: content ?? [{ type: "text", text }],
@@ -42,7 +45,7 @@ export function assistantResponse(text, stopReason = "stop", content = undefined
   };
 }
 
-export function preparation(overrides = {}) {
+export function preparation(overrides: Record<string, unknown> = {}) {
   return {
     firstKeptEntryId: "keep-1",
     messagesToSummarize: [{ role: "user", content: "Implement the compact-only extension", timestamp: 1 }],
@@ -50,13 +53,13 @@ export function preparation(overrides = {}) {
     isSplitTurn: false,
     tokensBefore: 128,
     previousSummary: undefined,
-    fileOps: { read: new Set(["src/a.ts"]), written: new Set(["src/b.ts"]), edited: new Set() },
+    fileOps: { read: new Set(["src/a.ts"]), written: new Set(["src/b.ts"]), edited: new Set<string>() },
     settings: { enabled: true, reserveTokens: 1024, keepRecentTokens: 100 },
     ...overrides,
   };
 }
 
-export function compactEvent(overrides = {}) {
+export function compactEvent(overrides: Record<string, unknown> = {}) {
   return {
     type: "session_before_compact",
     preparation: preparation(),
@@ -67,4 +70,22 @@ export function compactEvent(overrides = {}) {
     signal: new AbortController().signal,
     ...overrides,
   };
+}
+
+export function abortedSignal() {
+  const controller = new AbortController();
+  controller.abort();
+  return controller.signal;
+}
+
+export function fakePi() {
+  const handlers = new Map<string, Handler>();
+  const commands = new Map<string, unknown>();
+  const entries: Array<{ customType: string; data: unknown }> = [];
+  const api = {
+    on: (name: string, handler: Handler) => { handlers.set(name, handler); return () => undefined; },
+    registerCommand: (name: string, command: unknown) => { commands.set(name, command); },
+    appendEntry: (customType: string, data: unknown) => { entries.push({ customType, data }); },
+  };
+  return { api, handlers, commands, entries };
 }

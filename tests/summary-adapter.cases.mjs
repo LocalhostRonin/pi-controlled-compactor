@@ -8,7 +8,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { promptSummaryAdapter, summarizeWithPiPrompt } from "../src/pi/summary-adapter.ts";
 import { CompactInputBudgetError, MAX_REPLACEMENT_SUMMARY_CHARS, SPLIT_TURN_MARKER, SUMMARY_SYSTEM_PROMPT } from "../src/core/summary.ts";
-import { assistantResponse, compactEvent, fakeModel, preparation, usage } from "./compaction-fakes.mjs";
+import { abortedSignal, assistantResponse, compactEvent, fakeModel, preparation, usage } from "./compaction-fakes.ts";
 
 const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const REPLACEMENT_REFUSAL = "Compact replacement-prompt summary";
@@ -44,12 +44,6 @@ const MODEL = fakeModel("other", "summarizer");
 function request(session, { event = compactEvent(), model = MODEL, profile = { prompt: "summarize {{conversation}}" } } = {}) {
   return { event, session, model, profile };
 }
-
-const abortedSignal = () => {
-  const controller = new AbortController();
-  controller.abort();
-  return controller.signal;
-};
 
 test("a replacement prompt gets its own request, the file tags appended, and a result that keeps pi's boundary", async () => {
   const session = summarizer({ completions: [assistantResponse("  the replacement summary  ")] });

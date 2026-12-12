@@ -15,7 +15,7 @@ import { COMPACT_STATUS_KEY } from "../src/core/status-labels.ts";
 import { CompactInputBudgetError } from "../src/core/summary.ts";
 import registerWithPiAgentDir, { registerControlledCompactor } from "../src/pi/extension.ts";
 import { CONFIG_FILE_NAME } from "../src/store/config-files.ts";
-import { assistantResponse, compactEvent, fakeModel } from "./compaction-fakes.mjs";
+import { abortedSignal, assistantResponse, compactEvent, fakeModel, fakePi } from "./compaction-fakes.ts";
 
 const CANCELLED = "Configured compaction could not produce a summary; compaction was canceled instead of silently using Pi's native summarizer. Set failurePolicy to native to opt in to that fallback.";
 const OVER_BUDGET = "Configured compaction input exceeds the selected summarizer's context budget; no summary was stored.";
@@ -28,18 +28,6 @@ const DEFAULT_IDLE = "on, after 60 min idle, at least 50000 context tokens";
 const ONE_IDLE_PERIOD = 60_000;
 
 const sessionEntry = (profile) => ({ type: "custom", customType: SESSION_PROFILE_ENTRY, data: { version: 1, profile } });
-
-function fakePi() {
-  const handlers = new Map();
-  const commands = new Map();
-  const entries = [];
-  const api = {
-    on: (name, handler) => { handlers.set(name, handler); return () => undefined; },
-    registerCommand: (name, command) => { commands.set(name, command); },
-    appendEntry: (customType, data) => { entries.push({ customType, data }); },
-  };
-  return { api, handlers, commands, entries };
-}
 
 async function fixture(t, { mode = "tui", projectTrusted = true } = {}) {
   const root = await mkdtemp(join(tmpdir(), "psc-compactor-"));
@@ -108,12 +96,6 @@ async function writeProject(fx, config) {
   await writeFile(join(fx.cwd, ".pi", "settings.json"), "{}", "utf8");
   await writeFile(projectFile(fx), JSON.stringify(config), "utf8");
 }
-
-const abortedSignal = () => {
-  const controller = new AbortController();
-  controller.abort();
-  return controller.signal;
-};
 
 test("a configuration that cannot be read cancels compaction and tells the user why and how to get out", async (t) => {
   const fx = await fixture(t);

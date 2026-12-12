@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { commandPortOf, compactCapabilityOf, registerControlledCompactor, sessionPortOf, summarizerPortOf } from "../src/pi/extension.ts";
 import { reportConfiguredFailure } from "../src/pi/diagnostic.ts";
 import { createIdleCompactScheduler } from "../src/pi/idle-compact.ts";
+import { compactEvent, fakePi, preparation } from "./compaction-fakes.ts";
 
 const IDLE_MINUTES = 1;
 const EVERY_HANDLER = ["session_before_compact", "session_compact", "session_compact_failed", "session_shutdown", "agent_end", "agent_start", "input", "model_select"];
@@ -48,18 +49,6 @@ function fakeContext() {
     compact,
   };
   return { context, compact, notified, statuses };
-}
-
-function fakePi() {
-  const handlers = new Map();
-  const commands = new Map();
-  const entries = [];
-  const api = {
-    on: (name, handler) => { handlers.set(name, handler); return () => undefined; },
-    registerCommand: (name, command) => { commands.set(name, command); },
-    appendEntry: (customType, data) => { entries.push({ customType, data }); },
-  };
-  return { api, handlers, commands, entries };
 }
 
 function reaching(root, name) {
@@ -166,27 +155,6 @@ async function emptyAgentDir() {
   return mkdtemp(join(tmpdir(), "psc-port-"));
 }
 
-function compactEvent() {
-  return {
-    type: "session_before_compact",
-    preparation: {
-      firstKeptEntryId: "keep-1",
-      messagesToSummarize: [],
-      turnPrefixMessages: [],
-      isSplitTurn: false,
-      tokensBefore: 128,
-      previousSummary: undefined,
-      fileOps: { read: new Set(), written: new Set(), edited: new Set() },
-      settings: { enabled: true, reserveTokens: 1024, keepRecentTokens: 100 },
-    },
-    branchEntries: [],
-    customInstructions: undefined,
-    reason: "manual",
-    willRetry: false,
-    signal: new AbortController().signal,
-  };
-}
-
 test("no handler or command but the idle timer reaches the context's compact", async (t) => {
   const agentDir = await emptyAgentDir();
   t.after(() => rm(agentDir, { recursive: true, force: true }));
@@ -197,7 +165,7 @@ test("no handler or command but the idle timer reaches the context's compact", a
   assert.deepEqual([...pi.handlers.keys()], EVERY_HANDLER);
   assert.deepEqual([...pi.commands.keys()], ["compact-profile", "compact-idle"]);
 
-  assert.equal(await pi.handlers.get("session_before_compact")(compactEvent(), context), undefined);
+  assert.equal(await pi.handlers.get("session_before_compact")(compactEvent({ preparation: preparation({ messagesToSummarize: [], fileOps: { read: new Set(), written: new Set(), edited: new Set() } }) }), context), undefined);
   for (const name of EVERY_HANDLER.filter((handler) => handler !== "session_before_compact")) {
     context.mode = name === "agent_end" ? "print" : "tui";
     await pi.handlers.get(name)({ type: name }, context);

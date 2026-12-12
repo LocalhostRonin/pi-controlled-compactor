@@ -1075,11 +1075,16 @@ describe("idle compaction after the prompt cache goes cold", () => {
     const fx = await idleFixture();
     await writeUserConfig(fx.agentDir, { default: { model: "other/summarizer" } });
     const file = join(fx.agentDir, "pi-controlled-compactor.json");
-    await chmod(file, 0o640);
+    await chmod(file, 0o664);
 
-    await fx.commands.get("compact-idle")!.handler("on", fx.context as never);
+    const previousUmask = process.umask(0o022);
+    try {
+      await fx.commands.get("compact-idle")!.handler("on", fx.context as never);
+    } finally {
+      process.umask(previousUmask);
+    }
 
-    expect((await stat(file)).mode & 0o777).toBe(0o640);
+    expect((await stat(file)).mode & 0o777).toBe(0o664);
     expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ default: { model: "other/summarizer", idleCompact: { enabled: true } } });
   });
 

@@ -13,14 +13,18 @@ const root = resolve(import.meta.dirname, "..");
 // One fixture path for every in-memory src snippet: the default project serves at most 8 distinct files.
 const PROBE_FILE = "src/probe.ts";
 
-// The repo config, with type information for the in-memory fixture served by the tsconfig's default project.
+const OTHER_EXTENSION_PROBE_FILES = ["src/probe.mts", "src/probe.cts", "src/probe.tsx"];
+
+// The repo config, with type information for the in-memory fixtures served by the tsconfig's default project.
 const eslint = new ESLint({
   cwd: root,
   overrideConfig: [
     {
-      files: ["src/**/*.ts"],
+      files: ["src/**/*.{ts,tsx,mts,cts}"],
       languageOptions: {
-        parserOptions: { projectService: { allowDefaultProject: [PROBE_FILE], defaultProject: "tsconfig.json" } },
+        parserOptions: {
+          projectService: { allowDefaultProject: [PROBE_FILE, ...OTHER_EXTENSION_PROBE_FILES], defaultProject: "tsconfig.json" },
+        },
       },
     },
   ],
@@ -141,6 +145,17 @@ describe("repo lint rules", () => {
       "@typescript-eslint/restrict-template-expressions",
     ]);
     expect(ruleIds(await lint(template("number")))).toEqual([]);
+  });
+
+  it("applies the src rules to every TypeScript extension under src", { timeout: LINT_TIMEOUT_MS }, async () => {
+    const code = "// note\nexport function arm(): void {\n  setTimeout(() => undefined, 1);\n}\n";
+    for (const filePath of OTHER_EXTENSION_PROBE_FILES) {
+      const messages = await lint(code, filePath);
+      expect(messages.map((message) => [message.ruleId, message.line]), filePath).toEqual([
+        ["local/no-unlisted-comments", 1],
+        ["no-restricted-syntax", 3],
+      ]);
+    }
   });
 
   it("makes the lint script fail on warnings, so a stray directive cannot pass", () => {

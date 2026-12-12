@@ -208,22 +208,6 @@ const scenarios = {
     assert(compaction.fromHook === false, "the session native override reaches Pi's own compaction despite the broken file");
   },
 
-  async "typed-pipeline-reducer-and-llm"(pi) {
-    pi.writeConfig({
-      default: { pipeline: { model: "e2e-summary/summary", routes: { user: { reducer: "deterministic-facts" } } } },
-    });
-    await pi.start();
-    await seed(pi);
-    const compaction = await compactAndWait(pi);
-    assert(compaction.fromHook === true, "pipeline compaction is the extension's result");
-    const stages = compaction.details?.pipeline?.stages ?? [];
-    const user = stages.find((stage) => stage.kind === "user");
-    const assistant = stages.find((stage) => stage.kind === "assistant");
-    assert(user?.strategy === "reducer" && user.reducer === "deterministic-facts", "user history uses the trusted reducer");
-    assert(assistant?.strategy === "llm" && assistant.provider === "e2e-summary", "assistant history uses the alternate model");
-    assert(compaction.summary.includes("## User") && compaction.summary.includes("## Assistant"), "one composed summary");
-  },
-
   async "threshold-auto-compaction"(pi) {
     pi.writeConfig({ default: { model: "e2e-summary/summary" } });
     await pi.start();

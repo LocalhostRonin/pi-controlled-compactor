@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Removed
+- The typed pipeline, the built-in `deterministic-facts` reducer and custom reducers. `pipeline` is no longer a
+  config key: a profile that contains it is rejected as an unknown field, and compaction is canceled until the key is
+  removed. The model-only summarizer and the replacement prompt are unchanged.
+- Public exports `BUILTIN_REDUCER_NAMES`, `createCompactReducerRegistry`, the `reducers` option of
+  `registerControlledCompactor`, and the types `HistoryItem`, `HistoryKind`, `NonLlmReducer`, `PipelineOptions`,
+  `PipelineRoute`, `ReducerInput`, `SummarySharedContext` and `ToolInteraction`.
+
 ## [0.2.1] - 2026-10-09
 
 ### Changed

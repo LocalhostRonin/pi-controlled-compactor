@@ -28,10 +28,9 @@ function lastUserText(context: Parameters<FauxResponseFactory>[0]): string {
   return "";
 }
 
-/** Compaction requests: Pi's native prompt wraps history in <conversation>; extension requests carry their own markers. */
+/** Compaction requests: Pi's native prompt wraps the history in <conversation>. */
 function isSummaryRequest(context: Parameters<FauxResponseFactory>[0]): boolean {
-  const text = lastUserText(context);
-  return text.includes("<conversation>") || text.includes("Typed stage payload");
+  return lastUserText(context).includes("<conversation>");
 }
 
 function sleep(ms: number, signal: AbortSignal | undefined): Promise<void> {

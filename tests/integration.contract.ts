@@ -3,12 +3,8 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import {
-  appendAssistantMessage,
   appendConversation,
-  appendUserMessage,
-  createCompactionContractExtension,
   createOfflineCompactionHarness,
-  emptyUsage,
   fauxAssistantMessage,
   getCompactionEntries,
   OFFLINE_SUMMARIZER_MODEL_ID,
@@ -24,14 +20,13 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { getSessionProfile } from "../src/config.ts";
 import { registerControlledCompactor } from "../src/index.ts";
-import type { NonLlmReducer } from "../src/pipeline.ts";
 
-function compactorExtension(paths: { cwd: string; agentDir: string }, reducers?: Record<string, NonLlmReducer>): InlineExtension {
+function compactorExtension(paths: { cwd: string; agentDir: string }): InlineExtension {
   return {
     name: "controlled-compactor-integrated",
     hidden: true,
     factory(pi: ExtensionAPI) {
-      registerControlledCompactor(pi, undefined, { agentDir: paths.agentDir, reducers });
+      registerControlledCompactor(pi, undefined, { agentDir: paths.agentDir });
     },
   };
 }
@@ -41,49 +36,6 @@ async function writeProfile(cwd: string, profile: unknown, withSettingsCompanion
   await mkdir(piDir, { recursive: true });
   if (withSettingsCompanion) await writeFile(join(piDir, "settings.json"), "{}", "utf8");
   await writeFile(join(piDir, "pi-controlled-compactor.json"), JSON.stringify(profile), "utf8");
-}
-
-function appendToolCall(
-  harness: Awaited<ReturnType<typeof createOfflineCompactionHarness>>,
-  id: string,
-  name: string,
-  path: string,
-): string {
-  return harness.sessionManager.appendMessage({
-    role: "assistant",
-    content: [{ type: "toolCall", id, name, arguments: { path } }],
-    api: harness.model.api,
-    provider: harness.model.provider,
-    model: harness.model.id,
-    usage: emptyUsage(),
-    stopReason: "toolUse",
-    timestamp: Date.now(),
-  });
-}
-
-function appendToolResult(harness: Awaited<ReturnType<typeof createOfflineCompactionHarness>>, id: string, name: string): string {
-  return harness.sessionManager.appendMessage({
-    role: "toolResult",
-    toolCallId: id,
-    toolName: name,
-    content: [{ type: "text", text: `offline ${name} result` }],
-    isError: false,
-    timestamp: Date.now(),
-  });
-}
-
-function factsRoutes() {
-  const reducer = { reducer: "deterministic-facts" };
-  return {
-    user: reducer,
-    assistant: reducer,
-    thinking: reducer,
-    toolCall: reducer,
-    toolResult: reducer,
-    custom: reducer,
-    bashExecution: reducer,
-    branchSummary: reducer,
-  };
 }
 
 function activeSessionProfile(harness: Awaited<ReturnType<typeof createOfflineCompactionHarness>>): string | undefined {
@@ -109,7 +61,7 @@ function registerCompactAndObserver(paths: { cwd: string; agentDir: string }, ca
   beforeCompact?: (event: SessionBeforeCompactEvent) => void;
   compact?: (event: SessionCompactEvent) => void;
   compactFailed?: (event: SessionCompactFailedEvent) => void;
-}, reducers?: Record<string, NonLlmReducer>): InlineExtension[] {
+}): InlineExtension[] {
   return [
     {
       name: "compact-observer",
@@ -120,7 +72,7 @@ function registerCompactAndObserver(paths: { cwd: string; agentDir: string }, ca
         if (callbacks.compactFailed) pi.on("session_compact_failed", callbacks.compactFailed);
       },
     },
-    compactorExtension(paths, reducers),
+    compactorExtension(paths),
   ];
 }
 
@@ -311,66 +263,6 @@ test("actual AgentSession ignores a lone project compact file and an untrusted p
   });
 });
 
-test("actual typed pipeline supports repeated AgentSession compactions, previous capsule, files, raw history, and retained tail", async () => {
-  const before: SessionBeforeCompactEvent[] = [];
-  const harness = await createOfflineCompactionHarness({
-    keepRecentTokens: 8,
-    createExtensions: (paths) => registerCompactAndObserver(paths, {
-      beforeCompact: (event) => before.push(event),
-    }),
-  });
-
-  try {
-    await writeProfile(harness.cwd, { default: { pipeline: { routes: factsRoutes() } } });
-    const oldUserId = appendUserMessage(harness, "EARLY_TYPED_TASK_OBJECTIVE_PRESERVE_FILE_FACTS_".repeat(3));
-    appendToolCall(harness, "read-old", "read", "prior-read.ts");
-    appendToolResult(harness, "read-old", "read");
-    appendAssistantMessage(harness, "The earlier read result informed the next step.");
-    appendConversation(harness, [
-      { user: "MIDDLE_DECISION_KEEP_API_SHAPE_".repeat(3), assistant: "MIDDLE_DECISION_FACT_".repeat(3) },
-      { user: "FIRST_RETAINED_TAIL_REQUEST_".repeat(3), assistant: "FIRST_RETAINED_TAIL_".repeat(3) },
-    ]);
-
-    const firstResult = await harness.session.compact();
-    const firstEntry = getCompactionEntries(harness).at(-1);
-    assert.ok(firstEntry?.fromHook);
-    assert.ok(firstEntry?.summary.includes("EARLY_TYPED_TASK_OBJECTIVE"));
-    assert.ok(firstEntry?.details && typeof firstEntry.details === "object");
-    assert.ok((firstEntry.details as { readFiles?: string[] }).readFiles?.includes("prior-read.ts"));
-    assert.ok(firstResult.summary.includes("<read-files>\nprior-read.ts\n</read-files>"));
-    assert.equal(harness.provider.state.callCount, 0);
-    assert.equal(harness.summarizerProvider.state.callCount, 0);
-
-    appendUserMessage(harness, "SECOND_COMPACTION_NEW_USER_TASK_".repeat(3));
-    appendToolCall(harness, "write-new", "write", "later-written.ts");
-    appendToolResult(harness, "write-new", "write");
-    appendAssistantMessage(harness, "The later write completed.");
-    appendConversation(harness, [
-      { user: "SECOND_MIDDLE_DECISION_".repeat(3), assistant: "SECOND_MIDDLE_PROGRESS_".repeat(3) },
-      { user: "SECOND_RETAINED_TAIL_REQUEST_".repeat(3), assistant: "SECOND_RETAINED_TAIL_".repeat(3) },
-    ]);
-
-    const secondResult = await harness.session.compact();
-    const secondEntry = getCompactionEntries(harness).at(-1);
-    assert.ok(secondEntry?.fromHook);
-    assert.ok(before[1]?.preparation.previousSummary?.includes("EARLY_TYPED_TASK_OBJECTIVE"));
-    assert.ok(secondEntry?.summary.includes("EARLY_TYPED_TASK_OBJECTIVE"));
-    assert.ok(secondEntry?.summary.includes("SECOND_COMPACTION_NEW_USER_TASK"));
-    const details = secondEntry?.details as { readFiles?: string[]; modifiedFiles?: string[] } | undefined;
-    assert.ok(details?.readFiles?.includes("prior-read.ts"), "prior hook file detail is carried forward");
-    assert.ok(details?.modifiedFiles?.includes("later-written.ts"));
-    assert.ok(secondResult.summary.includes("<modified-files>\nlater-written.ts\n</modified-files>"));
-
-    const rebuilt = harness.sessionManager.buildSessionContext().messages;
-    assert.equal(rebuilt[0]?.role, "compactionSummary");
-    assert.ok(rebuilt.some((message) => visibleText(message).includes("SECOND_RETAINED_TAIL_REQUEST")), JSON.stringify(rebuilt.map(visibleText)));
-    assert.ok(rebuilt.some((message) => visibleText(message).includes("SECOND_RETAINED_TAIL_")));
-    assert.ok(harness.sessionManager.getEntries().some((entry) => entry.type === "message" && entry.id === oldUserId));
-  } finally {
-    await harness.close();
-  }
-});
-
 test("a persisted session profile restores into a fresh AgentSession and its reset resumes inheritance", async () => {
   const original = await createOfflineCompactionHarness({
     projectTrusted: true,
@@ -427,84 +319,4 @@ test("a persisted session profile restores into a fresh AgentSession and its res
     await original.close();
     await restored?.close();
   }
-});
-
-test("typed pipeline failures fail closed through AgentSession and abort writes no partial compaction", async (t) => {
-  await t.test("unknown configured reducer returns Pi cancellation instead of native fallback", async () => {
-    const failed: SessionCompactFailedEvent[] = [];
-    const originalError = console.error;
-    const diagnostic: string[] = [];
-    console.error = (...parts: unknown[]) => diagnostic.push(parts.join(" "));
-    const harness = await createOfflineCompactionHarness({
-      keepRecentTokens: 8,
-      createExtensions: (paths) => registerCompactAndObserver(paths, {
-        compactFailed: (event) => failed.push(event),
-      }),
-    });
-    try {
-      await writeProfile(harness.cwd, { default: { pipeline: { routes: { user: { reducer: "unregistered" } } } } });
-      appendConversation(harness, [
-        { user: "FAIL_CLOSED_PIPELINE_REQUEST_".repeat(3), assistant: "old answer" },
-        { user: "retained tail", assistant: "retained response" },
-      ]);
-
-      await assert.rejects(harness.session.compact(), /Compaction cancelled/);
-      assert.equal(getCompactionEntries(harness).length, 0);
-      assert.equal(harness.provider.state.callCount, 0);
-      assert.equal(harness.summarizerProvider.state.callCount, 0);
-      assert.equal(failed.length, 1);
-      assert.equal(failed[0]?.aborted, true);
-      assert.equal(failed[0]?.errorMessage, undefined);
-      assert.ok(diagnostic.some((line) => line.includes("Configured compaction could not produce a summary")));
-      assert.ok(diagnostic.every((line) => !line.includes("FAIL_CLOSED_PIPELINE_REQUEST")));
-    } finally {
-      console.error = originalError;
-      await harness.close();
-    }
-  });
-
-  await t.test("cancellation during a trusted reducer returns no checkpoint", async () => {
-    let announceStarted!: () => void;
-    let releaseReducer!: () => void;
-    const started = new Promise<void>((resolve) => { announceStarted = resolve; });
-    const blocked = new Promise<void>((resolve) => { releaseReducer = resolve; });
-    const failed: SessionCompactFailedEvent[] = [];
-    const reducers: Record<string, NonLlmReducer> = {
-      blocked: async (_input, _shared, _signal) => {
-        announceStarted();
-        await blocked;
-        return "must not be checkpointed";
-      },
-    };
-    const harness = await createOfflineCompactionHarness({
-      keepRecentTokens: 8,
-      createExtensions: (paths) => registerCompactAndObserver(paths, {
-        compactFailed: (event) => failed.push(event),
-      }, reducers),
-    });
-    try {
-      await writeProfile(harness.cwd, {
-        default: { pipeline: { routes: { user: { reducer: "blocked" }, assistant: { reducer: "deterministic-facts" } } } },
-      });
-      appendConversation(harness, [
-        { user: "CANCELLED_REDUCER_TASK_".repeat(3), assistant: "old answer" },
-        { user: "retained input", assistant: "retained response" },
-      ]);
-      const operation = harness.session.compact();
-      await started;
-      harness.session.abortCompaction();
-      releaseReducer();
-
-      await assert.rejects(operation, /Compaction cancelled/);
-      assert.equal(getCompactionEntries(harness).length, 0);
-      assert.equal(failed.length, 1);
-      assert.equal(failed[0]?.aborted, true);
-      assert.equal(failed[0]?.errorMessage, undefined);
-      assert.equal(harness.provider.state.callCount, 0);
-      assert.equal(harness.summarizerProvider.state.callCount, 0);
-    } finally {
-      releaseReducer();
-      await harness.close();
-    }
-  });
 });

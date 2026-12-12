@@ -19,46 +19,13 @@ import {
 import type { CompactProfile, IdleCompactConfig } from "./config.ts";
 import { compactStatusLabel, createCompactStatusTracker } from "./compact-status.ts";
 import { createIdleCompactScheduler } from "./idle-compact.ts";
-import { CompactInputBudgetError, describePipelineSummarizers, runTypedPipeline } from "./pipeline.ts";
-import type { NonLlmReducer, PipelineOptions } from "./pipeline.ts";
-import { deterministicFactsReducer } from "./reducers.ts";
-import { promptSummaryAdapter, summarizeWithPiPrompt } from "./summary-adapter.ts";
+import { CompactInputBudgetError, promptSummaryAdapter, summarizeWithPiPrompt } from "./summary-adapter.ts";
 import type { CompactSummaryAdapter, CustomSummaryRequest } from "./summary-adapter.ts";
 
-export type { CompactProfile, IdleCompactConfig, IdleCompactOptions, ProfileConfigFile } from "./config.ts";
-export type {
-  CompactThinkingLevel,
-  HistoryItem,
-  HistoryKind,
-  NonLlmReducer,
-  PipelineOptions,
-  PipelineRoute,
-  ReducerInput,
-  SummarySharedContext,
-  ToolInteraction,
-} from "./pipeline.ts";
-
-export const BUILTIN_REDUCER_NAMES = { deterministicFacts: "deterministic-facts" } as const;
-const BUILTIN_REDUCERS: Record<string, NonLlmReducer> = {
-  [BUILTIN_REDUCER_NAMES.deterministicFacts]: deterministicFactsReducer,
-};
-
-export function createCompactReducerRegistry(custom: Record<string, NonLlmReducer> = {}): Record<string, NonLlmReducer> {
-  const registry: Record<string, NonLlmReducer> = Object.assign(Object.create(null) as Record<string, NonLlmReducer>, BUILTIN_REDUCERS);
-  for (const [name, reducer] of Object.entries(custom)) {
-    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name) || typeof reducer !== "function") {
-      throw new Error(`Invalid trusted compact reducer registration: ${JSON.stringify(name)}`);
-    }
-    if (Object.hasOwn(registry, name)) throw new Error(`Compact reducer name is already registered: ${name}`);
-    registry[name] = reducer;
-  }
-  return Object.freeze(registry);
-}
+export type { CompactProfile, CompactThinkingLevel, IdleCompactConfig, IdleCompactOptions, ProfileConfigFile } from "./config.ts";
 
 export interface ControlledCompactorOptions {
   agentDir?: string;
-  /** Trusted local functions. JSON profiles can reference these names but cannot load code. */
-  reducers?: Record<string, NonLlmReducer>;
 }
 
 function activeChatModel(context: ExtensionContext): string | undefined {
@@ -92,40 +59,12 @@ function validateResult(
   }
 }
 
-/** The typed options a profile actually runs: the nested pipeline with the top-level model and thinking level as its fallbacks. */
-function effectivePipelineOptions(profile: CompactProfile): PipelineOptions {
-  return {
-    ...profile.pipeline!,
-    ...(profile.pipeline!.model === undefined && profile.model !== undefined ? { model: profile.model } : {}),
-    ...(profile.pipeline!.thinkingLevel === undefined && profile.thinkingLevel !== undefined ? { thinkingLevel: profile.thinkingLevel } : {}),
-  };
-}
-
 /**
- * Truthful bounded description of what this attempt uses as its summarizer.
- *
- * Single-LLM paths name the exact resolved model ID. Typed pipelines report what this
- * attempt's stages would actually call — one model ID only when every LLM stage uses
- * that same model, an honest multi-model/local label otherwise. Never throws and never
- * inspects conversation content; a description failure degrades to a generic label that
- * the terminal compact events still clear.
+ * Truthful bounded description of what this attempt uses as its summarizer: the exact resolved
+ * model ID. Never throws and never inspects conversation content; a description failure
+ * degrades to a generic label that the terminal compact events still clear.
  */
-function summarizerStatusDetail(
-  event: SessionBeforeCompactEvent,
-  context: ExtensionContext,
-  profile: CompactProfile,
-  reducers: Record<string, NonLlmReducer>,
-): string {
-  if (profile.pipeline) {
-    try {
-      const usage = describePipelineSummarizers(event, context, effectivePipelineOptions(profile), reducers);
-      if (usage.llmModels.length === 1) return usage.llmModels[0]!.modelId;
-      if (usage.llmModels.length === 0) return "pipeline, local reducers";
-      return "pipeline, multiple models";
-    } catch {
-      return "pipeline";
-    }
-  }
+function summarizerStatusDetail(context: ExtensionContext, profile: CompactProfile): string {
   try {
     return chooseModel(profile, context).id;
   } catch {
@@ -153,12 +92,9 @@ async function runConfiguredSummary(
   context: ExtensionContext,
   profile: CompactProfile,
   adapter: CompactSummaryAdapter,
-  reducers: Record<string, NonLlmReducer>,
 ): Promise<Awaited<ReturnType<typeof summarizeWithPiPrompt>>> {
   let result: Awaited<ReturnType<typeof summarizeWithPiPrompt>>;
-  if (profile.pipeline) {
-    result = await runTypedPipeline(event, context, effectivePipelineOptions(profile), reducers);
-  } else if (profile.prompt) {
+  if (profile.prompt) {
     const model = chooseModel(profile, context);
     const request: CustomSummaryRequest = { event, context, model, profile };
     result = await adapter.summarize(request);
@@ -268,7 +204,6 @@ export function registerControlledCompactor(
   options: ControlledCompactorOptions = {},
 ): void {
   const agentDir = options.agentDir ?? getAgentDir();
-  const reducers = createCompactReducerRegistry(options.reducers);
   const status = createCompactStatusTracker();
   const idle = createIdleCompactScheduler({
     resolve: async (context) => {
@@ -302,14 +237,14 @@ export function registerControlledCompactor(
     }
 
     // No profile, an empty profile, or an explicit native profile means Pi owns compaction exactly.
-    if (!profile || profile.mode === "native" || (!profile.model && !profile.prompt && profile.pipeline === undefined)) {
+    if (!profile || profile.mode === "native" || (!profile.model && !profile.prompt)) {
       status.clearOnNativePassThrough(context);
       return undefined;
     }
 
-    status.begin(context, compactStatusLabel(idleTriggered ? "idle" : event.reason, summarizerStatusDetail(event, context, profile, reducers)));
+    status.begin(context, compactStatusLabel(idleTriggered ? "idle" : event.reason, summarizerStatusDetail(context, profile)));
     try {
-      const compaction = await runConfiguredSummary(event, context, profile, adapter, reducers);
+      const compaction = await runConfiguredSummary(event, context, profile, adapter);
       return { compaction };
     } catch (error) {
       if (event.signal.aborted) return { cancel: true };

@@ -31,8 +31,8 @@ jobs:
         run: npm run typecheck
       - name: Unit tests (offline extension, config, status)
         run: npm test
-      - name: Pipeline and reducer tests (offline)
-        run: npm run test:pipeline
+      - name: Node test-runner cases (offline)
+        run: npm run test:cases
       - name: Pi SDK contract tests (real AgentSession, fake providers)
         run: npm run test:contract
       - name: Build

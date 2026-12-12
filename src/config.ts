@@ -1,7 +1,9 @@
 import { access, chmod, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { constants } from "node:fs";
 import { join } from "node:path";
-import type { CompactThinkingLevel, HistoryKind, PipelineOptions, PipelineRoute } from "./pipeline.ts";
+
+/** Pi model thinking levels: `off` plus pi-ai's `ThinkingLevel`, as Pi's `/thinking` command orders them. */
+export type CompactThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
 export const CONFIG_FILE_NAME = "pi-controlled-compactor.json";
 export const SESSION_PROFILE_ENTRY = "pi-controlled-compactor:profile";
@@ -17,8 +19,6 @@ export interface CompactProfile {
   mode?: "native";
   /** Configured failures fail compaction unless native fallback was explicitly requested. */
   failurePolicy?: "fail" | "native";
-  /** Typed per-kind processing; mutually exclusive with the top-level whole-summary prompt. */
-  pipeline?: PipelineOptions;
   /** Compact an idle session after its prompt cache went cold. `false` is `{ enabled: false }`. */
   idleCompact?: IdleCompactConfig;
 }
@@ -65,11 +65,6 @@ type ProfileField = "model" | "prompt" | "thinkingLevel" | "mode" | "failurePoli
 const PROFILE_FIELDS: readonly ProfileField[] = ["model", "prompt", "thinkingLevel", "mode", "failurePolicy"];
 const PROMPT_PLACEHOLDERS: readonly string[] = ["conversation", "previousSummary", "turnPrefix", "customInstructions"];
 const COMPACT_THINKING_LEVELS: readonly CompactThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-const PIPELINE_FIELDS = ["model", "prompt", "routes", "maxInputChars", "maxOutputChars", "maxOutputTokens"] as const;
-const PIPELINE_ROUTE_FIELDS = ["model", "prompt", "reducer"] as const;
-const HISTORY_KINDS: readonly HistoryKind[] = [
-  "user", "assistant", "thinking", "toolCall", "toolResult", "custom", "bashExecution", "branchSummary",
-];
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -78,7 +73,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
 function parseProfile(value: unknown, where: string): CompactProfile {
   if (!isObject(value)) throw new Error(`${where} must be an object`);
   for (const key of Object.keys(value)) {
-    if (!PROFILE_FIELDS.includes(key as ProfileField) && key !== "pipeline" && key !== "idleCompact") {
+    if (!PROFILE_FIELDS.includes(key as ProfileField) && key !== "idleCompact") {
       throw new Error(`${where} has unknown field ${JSON.stringify(key)}`);
     }
   }
@@ -121,11 +116,7 @@ function parseProfile(value: unknown, where: string): CompactProfile {
     }
     profile.failurePolicy = value.failurePolicy;
   }
-  if ("pipeline" in value) profile.pipeline = parsePipelineOptions(value.pipeline, `${where}.pipeline`);
   if ("idleCompact" in value) profile.idleCompact = parseIdleCompact(value.idleCompact, `${where}.idleCompact`);
-  if (profile.prompt && profile.pipeline) {
-    throw new Error(`${where} cannot combine the top-level replacement prompt with a nested pipeline`);
-  }
   return profile;
 }
 
@@ -154,75 +145,6 @@ function parseIdleCompact(value: unknown, where: string): IdleCompactConfig {
     options.minContextTokens = value.minContextTokens as number;
   }
   return options;
-}
-
-function parsePipelineOptions(value: unknown, where: string): PipelineOptions {
-  if (!isObject(value)) throw new Error(`${where} must be an object`);
-  for (const key of Object.keys(value)) {
-    if (!PIPELINE_FIELDS.includes(key as (typeof PIPELINE_FIELDS)[number])) {
-      throw new Error(`${where} has unknown field ${JSON.stringify(key)}`);
-    }
-  }
-  const options: PipelineOptions = {};
-  if ("model" in value) {
-    options.model = parseModelSelector(value.model, `${where}.model`);
-  }
-  if ("prompt" in value) {
-    if (typeof value.prompt !== "string" || !value.prompt.trim()) {
-      throw new Error(`${where}.prompt must be a non-empty string`);
-    }
-    options.prompt = value.prompt;
-  }
-  if ("routes" in value) {
-    if (!isObject(value.routes)) throw new Error(`${where}.routes must be an object`);
-    const routes: Partial<Record<HistoryKind, PipelineRoute>> = {};
-    for (const [kind, rawRoute] of Object.entries(value.routes)) {
-      if (!HISTORY_KINDS.includes(kind as HistoryKind)) throw new Error(`${where}.routes has unsupported history kind ${JSON.stringify(kind)}`);
-      if (!isObject(rawRoute)) throw new Error(`${where}.routes.${kind} must be an object`);
-      for (const field of Object.keys(rawRoute)) {
-        if (!PIPELINE_ROUTE_FIELDS.includes(field as (typeof PIPELINE_ROUTE_FIELDS)[number])) {
-          throw new Error(`${where}.routes.${kind} has unknown field ${JSON.stringify(field)}`);
-        }
-      }
-      const route: PipelineRoute = {};
-      if ("model" in rawRoute) route.model = parseModelSelector(rawRoute.model, `${where}.routes.${kind}.model`);
-      if ("prompt" in rawRoute) {
-        if (typeof rawRoute.prompt !== "string" || !rawRoute.prompt.trim()) {
-          throw new Error(`${where}.routes.${kind}.prompt must be a non-empty string`);
-        }
-        route.prompt = rawRoute.prompt;
-      }
-      if ("reducer" in rawRoute) {
-        if (typeof rawRoute.reducer !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(rawRoute.reducer)) {
-          throw new Error(`${where}.routes.${kind}.reducer must be a registered reducer name`);
-        }
-        route.reducer = rawRoute.reducer;
-      }
-      routes[kind as HistoryKind] = route;
-    }
-    options.routes = routes;
-  }
-  for (const field of ["maxInputChars", "maxOutputChars", "maxOutputTokens"] as const) {
-    if (field in value) {
-      const minimum = field === "maxOutputChars" ? 128 : 1;
-      const limit = value[field];
-      if (!Number.isSafeInteger(limit) || (limit as number) < minimum) {
-        throw new Error(`${where}.${field} must be an integer of at least ${minimum}`);
-      }
-      options[field] = limit as number;
-    }
-  }
-  return options;
-}
-
-function parseModelSelector(value: unknown, where: string): string {
-  if (typeof value !== "string" || !value.trim()) throw new Error(`${where} must be an exact provider/modelId string`);
-  const modelName = value.trim();
-  const separator = modelName.indexOf("/");
-  if (separator < 1 || separator === modelName.length - 1) {
-    throw new Error(`${where} must be an exact provider/modelId string`);
-  }
-  return modelName;
 }
 
 function parseProfileMap(value: unknown, where: string): Record<string, CompactProfile> {
@@ -378,42 +300,12 @@ export function getSessionProfile(entries: readonly SessionProfileEntry[]): stri
   return undefined;
 }
 
-function mergePipelineLayers(layers: readonly (PipelineOptions | undefined)[]): PipelineOptions | undefined {
-  const merged: PipelineOptions = {};
-  const routes: Partial<Record<HistoryKind, PipelineRoute>> = {};
-  let defined = false;
-  for (const layer of layers) {
-    if (!layer) continue;
-    defined = true;
-    for (const field of PIPELINE_FIELDS) {
-      if (field === "routes") continue;
-      if (merged[field] === undefined && layer[field] !== undefined) {
-        Object.assign(merged, { [field]: layer[field] });
-      }
-    }
-    for (const [kind, route] of Object.entries(layer.routes ?? {}) as Array<[HistoryKind, PipelineRoute]>) {
-      const target = routes[kind] ?? {};
-      for (const field of PIPELINE_ROUTE_FIELDS) {
-        if (target[field] === undefined && route[field] !== undefined) {
-          Object.assign(target, { [field]: route[field] });
-        }
-      }
-      routes[kind] = target;
-    }
-  }
-  if (!defined) return undefined;
-  if (Object.keys(routes).length > 0) merged.routes = routes;
-  return merged;
-}
-
 function mergeProfileLayers(layers: readonly (CompactProfile | undefined)[]): CompactProfile | undefined {
   const merged: CompactProfile = {};
-  const pipelineLayers: PipelineOptions[] = [];
-  let hasPipelineAbove = false;
   for (const layer of layers) {
     if (!layer) continue;
     if (layer.mode === "native") {
-      if (merged.model === undefined && merged.prompt === undefined && !hasPipelineAbove) return { mode: "native" };
+      if (merged.model === undefined && merged.prompt === undefined) return { mode: "native" };
       continue;
     }
     for (const field of PROFILE_FIELDS) {
@@ -421,16 +313,8 @@ function mergeProfileLayers(layers: readonly (CompactProfile | undefined)[]): Co
         Object.assign(merged, { [field]: layer[field] });
       }
     }
-    if (layer.pipeline) {
-      pipelineLayers.push(layer.pipeline);
-      hasPipelineAbove = true;
-    }
   }
-  merged.pipeline = mergePipelineLayers(pipelineLayers);
-  if (merged.prompt && merged.pipeline) {
-    throw new Error("Resolved compact profile cannot combine the top-level replacement prompt with a nested pipeline");
-  }
-  return PROFILE_FIELDS.some((field) => merged[field] !== undefined) || merged.pipeline !== undefined ? merged : undefined;
+  return PROFILE_FIELDS.some((field) => merged[field] !== undefined) ? merged : undefined;
 }
 
 export function resolveProfile(

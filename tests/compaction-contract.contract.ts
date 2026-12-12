@@ -1,70 +1,19 @@
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
 import test from "node:test";
-import { join } from "node:path";
 import {
   appendAssistantMessage,
   appendConversation,
-  appendUserMessage,
   createCompactionContractExtension,
   createOfflineCompactionHarness,
-  emptyUsage,
   fauxAssistantMessage,
   getCompactionEntries,
-  OFFLINE_SUMMARIZER_MODEL_ID,
-  OFFLINE_SUMMARIZER_PROVIDER_ID,
   usage,
 } from "./offline-compaction-harness.ts";
 import type {
-  ExtensionAPI,
-  InlineExtension,
   SessionBeforeCompactEvent,
   SessionCompactEvent,
   SessionCompactFailedEvent,
 } from "@earendil-works/pi-coding-agent";
-import { registerControlledCompactor } from "../src/index.ts";
-import type { NonLlmReducer } from "../src/pipeline.ts";
-
-function createCompactorExtension(paths: { cwd: string; agentDir: string }, reducers?: Record<string, NonLlmReducer>) {
-  return {
-    name: "controlled-compactor-integration-test",
-    hidden: true,
-    factory(pi: ExtensionAPI) {
-      registerControlledCompactor(pi, undefined, { agentDir: paths.agentDir, reducers });
-    },
-  } satisfies InlineExtension;
-}
-
-async function writeProjectProfile(harness: { cwd: string }, profile: unknown, settingsCompanion = true): Promise<void> {
-  const piDir = join(harness.cwd, ".pi");
-  await mkdir(piDir, { recursive: true });
-  if (settingsCompanion) await writeFile(join(piDir, "settings.json"), "{}", "utf8");
-  await writeFile(join(piDir, "pi-controlled-compactor.json"), JSON.stringify(profile), "utf8");
-}
-
-function appendToolCall(harness: Awaited<ReturnType<typeof createOfflineCompactionHarness>>, id: string, toolName: string, path: string): string {
-  return harness.sessionManager.appendMessage({
-    role: "assistant",
-    content: [{ type: "toolCall", id, name: toolName, arguments: { path } }],
-    api: harness.model.api,
-    provider: harness.model.provider,
-    model: harness.model.id,
-    usage: emptyUsage(),
-    stopReason: "toolUse",
-    timestamp: Date.now(),
-  });
-}
-
-function appendToolResult(harness: Awaited<ReturnType<typeof createOfflineCompactionHarness>>, id: string, toolName: string): string {
-  return harness.sessionManager.appendMessage({
-    role: "toolResult",
-    toolCallId: id,
-    toolName,
-    content: [{ type: "text", text: `offline ${toolName} result` }],
-    isError: false,
-    timestamp: Date.now(),
-  });
-}
 
 function assistantText(message: unknown): string {
   if (!message || typeof message !== "object" || !("role" in message)) return "";

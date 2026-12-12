@@ -7,7 +7,6 @@ import type {
   SessionBeforeCompactEvent,
 } from "@earendil-works/pi-coding-agent";
 import type { CompactProfile } from "./config.ts";
-import { CompactInputBudgetError, formatFileOperations } from "./pipeline.ts";
 
 type CompactResponse = Awaited<ReturnType<ExtensionContext["modelRegistry"]["complete"]>>;
 type CompactUsage = CompactResponse["usage"];
@@ -22,6 +21,13 @@ export interface CustomSummaryRequest {
 
 export interface CompactSummaryAdapter {
   summarize(request: CustomSummaryRequest): Promise<CompactionResult>;
+}
+
+export class CompactInputBudgetError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CompactInputBudgetError";
+  }
 }
 
 const MAX_REPLACEMENT_SUMMARY_CHARS = 32_000;
@@ -171,6 +177,40 @@ function assertNativeModelBudget(request: CustomSummaryRequest): void {
 
 function appendFileTags(summary: string, fileTags: string): string {
   return `${summary.trim()}${fileTags}`;
+}
+
+/**
+ * Visible file tags, bounded to `maxChars`. Modified files keep priority; omitted paths are
+ * counted in the tag, and `details` keeps the complete lists for later compactions.
+ */
+export function formatFileOperations(readFiles: string[], modifiedFiles: string[], maxChars = Number.POSITIVE_INFINITY): string {
+  const render = (read: string[], modified: string[], omittedRead: number, omittedModified: number) => {
+    const sections: string[] = [];
+    const omitted = (count: number) => (count > 0 ? `\n[${count} more not shown]` : "");
+    if (read.length > 0 || omittedRead > 0) sections.push(`<read-files>\n${read.join("\n")}${omitted(omittedRead)}\n</read-files>`);
+    if (modified.length > 0 || omittedModified > 0) {
+      sections.push(`<modified-files>\n${modified.join("\n")}${omitted(omittedModified)}\n</modified-files>`);
+    }
+    return sections.length > 0 ? `\n\n${sections.join("\n\n")}` : "";
+  };
+  const full = render(readFiles, modifiedFiles, 0, 0);
+  if (full.length <= maxChars) return full;
+  // Omit read files first, then modified files; find the fewest omissions that fit.
+  const total = readFiles.length + modifiedFiles.length;
+  const withOmitted = (omitted: number) => {
+    const read = Math.max(0, readFiles.length - omitted);
+    const modified = Math.max(0, modifiedFiles.length - Math.max(0, omitted - readFiles.length));
+    return render(readFiles.slice(0, read), modifiedFiles.slice(0, modified), readFiles.length - read, modifiedFiles.length - modified);
+  };
+  let low = 1;
+  let high = total;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (withOmitted(middle).length <= maxChars) high = middle;
+    else low = middle + 1;
+  }
+  const text = withOmitted(low);
+  return text.length <= maxChars ? text : "";
 }
 
 const SPLIT_TURN_MARKER = "\n\n---\n\n**Turn Context (split turn):**\n\n";

@@ -55,76 +55,13 @@ describe("compact profile configuration", () => {
     expect(resolveProfile(config, "chat/model", "native")).toEqual({ mode: "native" });
   });
 
-  it("merges nested pipeline route fields with the same profile precedence", () => {
-    const config: LoadedProfileConfig = {
-      user: {
-        default: {
-          pipeline: {
-            model: "user/default-model",
-            routes: {
-              user: { model: "user/user-model", reducer: "deterministic-facts" },
-              assistant: { prompt: "user assistant prompt" },
-            },
-          },
-        },
-        models: {
-          "chat/model": {
-            pipeline: { routes: { user: { prompt: "user model prompt" } } },
-          },
-        },
-      },
-      project: {
-        default: { pipeline: { routes: { assistant: { model: "project/assistant-model" } } } },
-        models: {
-          "chat/model": {
-            pipeline: { routes: { user: { prompt: "project model prompt" } } },
-          },
-        },
-      },
-    };
-    expect(resolveProfile(config, "chat/model", undefined)).toEqual({
-      pipeline: {
-        model: "user/default-model",
-        routes: {
-          user: { prompt: "project model prompt", model: "user/user-model", reducer: "deterministic-facts" },
-          assistant: { model: "project/assistant-model", prompt: "user assistant prompt" },
-        },
-      },
-    });
-  });
-
-  it("allows a higher-priority session pipeline to override a lower native default", () => {
-    const config: LoadedProfileConfig = {
-      user: { default: { mode: "native" } },
-      project: {
-        profiles: {
-          typed: {
-            pipeline: { routes: { user: { reducer: "deterministic-facts" } } },
-          },
-        },
-      },
-    };
-    expect(resolveProfile(config, "chat/model", "typed")).toEqual({
-      pipeline: { routes: { user: { reducer: "deterministic-facts" } } },
-    });
-  });
-
-  it("rejects ambiguous replacement-prompt and typed-pipeline combinations", () => {
-    expect(() => parseConfigFile('{"default":{"prompt":"whole summary","pipeline":{}}}', "fixture"))
-      .toThrow("cannot combine the top-level replacement prompt with a nested pipeline");
-    expect(() => resolveProfile({
-      user: { default: { prompt: "whole summary" } },
-      project: { default: { pipeline: { routes: {} } } },
-    }, undefined, undefined)).toThrow("cannot combine the top-level replacement prompt with a nested pipeline");
-  });
-
-  it("rejects invalid typed routes, reducer names, and pipeline budgets", () => {
-    expect(() => parseConfigFile('{"default":{"pipeline":{"routes":{"unknown":{"model":"p/m"}}}}}', "fixture"))
-      .toThrow("unsupported history kind");
-    expect(() => parseConfigFile('{"default":{"pipeline":{"routes":{"user":{"reducer":"../unsafe"}}}}}', "fixture"))
-      .toThrow("registered reducer name");
-    expect(() => parseConfigFile('{"default":{"pipeline":{"maxOutputChars":12}}}', "fixture"))
-      .toThrow("maxOutputChars must be an integer of at least 128");
+  it("rejects the removed pipeline key as an unknown field in default, model and profile entries", () => {
+    expect(() => parseConfigFile('{"default":{"pipeline":{}}}', "fixture"))
+      .toThrow('fixture.default has unknown field "pipeline"');
+    expect(() => parseConfigFile('{"models":{"p/m":{"pipeline":{}}}}', "fixture"))
+      .toThrow('fixture.models.p/m has unknown field "pipeline"');
+    expect(() => parseConfigFile('{"profiles":{"typed":{"pipeline":{"routes":{}}}}}', "fixture"))
+      .toThrow('fixture.profiles.typed has unknown field "pipeline"');
   });
 
   it("restores inheritance after a branch-local reset entry", () => {
@@ -182,8 +119,6 @@ describe("compact profile configuration", () => {
       .toThrow('thinkingLevel must be one of "off", "minimal", "low", "medium", "high", "xhigh", "max"');
     expect(() => parseConfigFile('{"default":{"thinkingLevel":"HIGH"}}', "fixture")).toThrow("thinkingLevel must be one of");
     expect(() => parseConfigFile('{"default":{"thinkingLevel":2}}', "fixture")).toThrow("thinkingLevel must be one of");
-    expect(() => parseConfigFile('{"default":{"pipeline":{"thinkingLevel":"high"}}}', "fixture"))
-      .toThrow('pipeline has unknown field "thinkingLevel"');
   });
 
   it("rejects a broken user file without an unhandled rejection while the project trust check runs", async () => {

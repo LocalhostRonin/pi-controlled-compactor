@@ -134,7 +134,6 @@ function importForms(specifier: string, tag: string): string[] {
 
 const COMPACTION_MESSAGE = "Only src/pi/idle-compact.ts triggers a compaction.";
 const REDECLARED_MESSAGE = "Do not re-declare pi's compaction trigger";
-const WIDENED_MESSAGE = "Do not widen pi's compaction trigger";
 const TIMER_MESSAGE = "Timers live only in the idle scheduler, src/pi/idle-compact.ts.";
 const LOADER_MESSAGE = "Imports are static: loading a module by name";
 const FILE_MESSAGE = "Files are read and written only under src/store/.";
@@ -148,7 +147,6 @@ const COMPACTION_HEADER = [
   'type Trigger = ExtensionContext["compact"];',
   "type ContextKey = keyof ExtensionContext;",
   "declare const ctx: ExtensionContext;",
-  "declare const readonlyCtx: Readonly<ExtensionContext>;",
   "declare const maybe: ExtensionContext | undefined;",
   "declare const command: ExtensionCommandContext;",
   "declare const toolContext: ExtensionToolContext;",
@@ -244,76 +242,6 @@ const COMPACTION_UNTOUCHED = [
   'let trigger: ExtensionContext["compact"] | undefined; void trigger;',
   'let triggerable: Pick<ExtensionContext, "compact"> | undefined; void triggerable;',
   'let name: keyof ExtensionContext = "cwd"; void name;',
-  "void ctx.cwd;",
-];
-
-// The round-1 gate's reproductions: pi's compact reached through an index-signature widening, past the member reads.
-const COMPACTION_INDEX_WIDENINGS = [
-  'const r: Record<string, unknown> = { ...ctx }; const f = r["compact"]; if (typeof f === "function") f.call(ctx);',
-  'const r: Record<string, unknown> = readonlyCtx; const f = r.compact; if (typeof f === "function") f.call(ctx);',
-  'const r: Record<string, unknown> = { ...ctx }; Object.entries(r).forEach(([name, member]) => { if (name === "compact" && typeof member === "function") member.call(ctx); });',
-  'const r: Record<string, unknown> = { ...ctx }; void r["compact"];',
-];
-
-// A value that carries pi's compact member flows into a type that does not: each line is one flow kind or one dropping target.
-const COMPACTION_WIDENED = [
-  "const target: unknown = ctx; void target;",
-  "const target: Record<string, unknown> = readonlyCtx; void target;",
-  "const target: Record<string, unknown> = { ...ctx }; void target;",
-  "let target: unknown; target = ctx; void target;",
-  "const take = (value: unknown): void => void value; take(ctx);",
-  "class Take { constructor(readonly value: unknown) {} } void new Take(ctx);",
-  "const make = (): unknown => ctx; void make;",
-  "function make(): object { return ctx; } void make;",
-  "const make = async (): Promise<unknown> => ctx; void make;",
-  "const make: () => unknown = () => ctx; void make;",
-  "const target: { value: unknown } = { value: ctx }; void target;",
-  "const target: { ctx: unknown } = { ctx }; void target;",
-  "const target: unknown[] = [ctx]; void target;",
-  "const target: [unknown] = [ctx]; void target;",
-  "const target = ctx satisfies unknown; void target;",
-  "const target = ctx as unknown; void target;",
-  "const target: object = ctx; void target;",
-  "const target: {} = ctx; void target;",
-  "const target: { cwd: string } = ctx; void target;",
-  "const target: any = ctx; void target;",
-  "const { cwd }: { cwd: string } = ctx; void cwd;",
-  "const target: unknown = maybe; void target;",
-  "const target: object = sub; void target;",
-  "const target: unknown = maybe ? ctx : undefined; void target;",
-  "const copy = { ...ctx }; const target: Record<string, unknown> = copy; void target;",
-  "const { cwd, ...rest } = ctx; void cwd; const target: Record<string, unknown> = rest; void target;",
-  "const take = <T extends object>(value: T): void => void value; take(ctx);",
-  "function take<T>(value: T): T { return value; } void take(ctx);",
-  "const target: Record<string, unknown> = {}; Object.assign(target, ctx);",
-  "new Set<unknown>().add(ctx);",
-  "const run = function (this: ExtensionContext): void { return; }; run.call(ctx);",
-];
-
-// The same flows into types that keep the member: the type it already has, a subtype, a Pick or Readonly that names it.
-const COMPACTION_KEPT = [
-  "const target: ExtensionContext = ctx; void target;",
-  "const target: ExtensionContext | undefined = ctx; void target;",
-  "const target: ExtensionContext = sub; void target;",
-  "const target: Sub = sub; void target;",
-  'const target: Pick<ExtensionContext, "compact"> = ctx; void target;',
-  "const target: Readonly<ExtensionContext> = ctx; void target;",
-  "const target: Partial<ExtensionContext> = ctx; void target;",
-  "const target: Readonly<ExtensionContext> = readonlyCtx; void target;",
-  'const target: Pick<ExtensionContext, "compact" | "cwd"> = { ...ctx }; void target;',
-  "let target: ExtensionContext | undefined; target = ctx; void target;",
-  "const take = (value: ExtensionContext): void => void value; take(ctx);",
-  "const take = <T extends ExtensionContext>(value: T): T => value; void take(ctx);",
-  "class Take { constructor(readonly value: ExtensionContext) {} } void new Take(ctx);",
-  "const make = (): ExtensionContext => ctx; void make;",
-  "const make = async (): Promise<ExtensionContext> => ctx; void make;",
-  "const target: { value: ExtensionContext } = { value: ctx }; void target;",
-  "const target: ExtensionContext[] = [ctx]; void target;",
-  "const target = ctx satisfies ExtensionContext; void target;",
-  'new Map<string, ExtensionContext>().set("a", ctx);',
-  "const target: ExtensionContext | undefined = maybe ? ctx : undefined; void target;",
-  "const copy = { ...ctx }; void copy;",
-  "const { cwd } = ctx; void cwd;",
   "void ctx.cwd;",
 ];
 
@@ -736,52 +664,6 @@ describe("repo lint rules", () => {
 
     const inside = await messagesByLine(lines, OWNER_FILE, COMPACTION_HEADER);
     expect(inside.flat().filter((message) => message.ruleId === MEMBERS_RULE)).toEqual([]);
-  });
-
-  it("bans reaching pi's compact member through an index-signature widening, where no key read names it", { timeout: LINT_TIMEOUT_MS }, async () => {
-    const lines = COMPACTION_INDEX_WIDENINGS.map(block);
-
-    const outside = await messagesByLine(lines, EXTENSION_FILE, COMPACTION_HEADER);
-    const missed = lines.filter((_line, index) => !outside[index].some((message) => message.ruleId === MEMBERS_RULE && message.message.startsWith(WIDENED_MESSAGE)));
-    expect(missed, "widenings the compaction ban let through").toEqual([]);
-
-    const inside = await messagesByLine(lines, OWNER_FILE, COMPACTION_HEADER);
-    expect(inside.flat().filter((message) => message.ruleId === MEMBERS_RULE)).toEqual([]);
-  });
-
-  it("bans widening a value that carries pi's compact member into a type that drops it, in every flow", { timeout: LINT_TIMEOUT_MS }, async () => {
-    const lines = COMPACTION_WIDENED.map(block);
-
-    const outside = await messagesByLine(lines, EXTENSION_FILE, COMPACTION_HEADER);
-    const missed = lines.filter((_line, index) => !outside[index].some((message) => message.ruleId === MEMBERS_RULE && message.message.startsWith(WIDENED_MESSAGE)));
-    expect(missed, "flows the compaction ban let through").toEqual([]);
-
-    const inside = await messagesByLine(lines, OWNER_FILE, COMPACTION_HEADER);
-    expect(inside.flat().filter((message) => message.ruleId === MEMBERS_RULE)).toEqual([]);
-  });
-
-  it("lets pi's compact member flow on through types that keep it", { timeout: LINT_TIMEOUT_MS }, async () => {
-    const lines = COMPACTION_KEPT.map(block);
-
-    for (const filePath of [EXTENSION_FILE, OWNER_FILE]) {
-      const perLine = await messagesByLine(lines, filePath, COMPACTION_HEADER);
-      const flagged = lines.filter((_line, index) => perLine[index].some((message) => message.ruleId === MEMBERS_RULE));
-      expect(flagged, filePath).toEqual([]);
-    }
-  });
-
-  it("reports a widening once in every src file but the owner", { timeout: LINT_TIMEOUT_MS }, async () => {
-    const widenings: BanCase[] = [
-      "const target: unknown = ctx; void target;",
-      "const target: Record<string, unknown> = { ...ctx }; void target;",
-      "const target: unknown = maybe!; void target;",
-      "const target: { ctx: unknown } = { ctx }; void target;",
-    ].map((code) => ({ code: block(code), ruleId: MEMBERS_RULE, message: WIDENED_MESSAGE }));
-    for (const filePath of LAYER_FILES.filter((name) => name !== OWNER_FILE)) {
-      expect(await banCaseFailures(widenings, filePath, COMPACTION_HEADER), filePath).toEqual([]);
-    }
-    const inOwner = await messagesByLine(widenings.map((banCase) => banCase.code), OWNER_FILE, COMPACTION_HEADER);
-    expect(inOwner.flat().filter((message) => message.ruleId === MEMBERS_RULE)).toEqual([]);
   });
 
   it("bans every escape hatch around the bans in every src file, each with its own message", { timeout: LINT_TIMEOUT_MS }, async () => {

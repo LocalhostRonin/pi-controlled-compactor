@@ -1,7 +1,9 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { ESLint } from "eslint";
 import { describe, expect, it } from "vitest";
+import noStackedDocBlocks from "../lint/no-stacked-doc-blocks.mjs";
+import noUnlistedComments from "../lint/no-unlisted-comments.mjs";
 
 // Typed lint has a cold start (the TypeScript program is built on the first file), so each test gets a long timeout.
 const LINT_TIMEOUT_MS = 30_000;
@@ -145,5 +147,130 @@ describe("repo lint rules", () => {
     const manifest = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8")) as { scripts: Record<string, string> };
     expect(manifest.scripts.lint).toMatch(/--max-warnings 0\b/);
     expect(manifest.scripts.prepublishOnly).toMatch(/^npm run lint && /);
+  });
+
+  it("bans a comment in src unless the allowlist names it, and leaves tests and scripts to the stacked-doc rule", { timeout: LINT_TIMEOUT_MS }, async () => {
+    const code = "// note\nexport const a = 1;\n";
+    expect(ruleIds(await lint(code))).toEqual(["local/no-unlisted-comments"]);
+    expect(ruleIds(await lint(code, "tests/probe.test.ts"))).toEqual([]);
+    expect(ruleIds(await lint(code, "scripts/probe.mjs"))).toEqual([]);
+    expect(ruleIds(await lint(code, "lint/probe.mjs"))).toEqual([]);
+  });
+
+  it("bans stacked doc blocks in tests, scripts and lint rules", { timeout: LINT_TIMEOUT_MS }, async () => {
+    const code = "/** one */\n/** two */\nexport const a = 1;\n";
+    for (const filePath of ["tests/probe.test.ts", "scripts/probe.mjs", "lint/probe.mjs"]) {
+      const messages = await lint(code, filePath);
+      expect(messages.map((message) => [message.ruleId, message.line]), filePath).toEqual([["local/no-stacked-doc-blocks", 2]]);
+    }
+  });
+
+  it("does not call doc blocks stacked when code or a comment sits between them, or when they are plain blocks", { timeout: LINT_TIMEOUT_MS }, async () => {
+    const snippets = [
+      "/** one */\nexport const a = 1;\n/** two */\nexport const b = 2;\n",
+      "/** one */\n// between\n/** two */\nexport const a = 1;\n",
+      "/* one */\n/* two */\nexport const a = 1;\n",
+    ];
+    for (const code of snippets) expect(ruleIds(await lint(code, "tests/probe.test.ts")), code).toEqual([]);
+  });
+});
+
+interface AllowlistEntry {
+  file: string;
+  text: string;
+  reason: string;
+}
+
+const allowedEntry = (overrides: Partial<AllowlistEntry> = {}): AllowlistEntry => ({
+  file: "src/probe.ts",
+  text: "Allowed.",
+  reason: "Exported API doc.",
+  ...overrides,
+});
+
+async function lintWithRule(
+  rule: "no-unlisted-comments" | "no-stacked-doc-blocks",
+  options: unknown[],
+  code: string,
+  filePath = PROBE_FILE,
+): Promise<ESLint.LintResult["messages"]> {
+  const isolated = new ESLint({
+    cwd: root,
+    overrideConfigFile: true,
+    overrideConfig: [
+      {
+        files: ["**/*.ts", "**/*.mjs"],
+        plugins: { local: { rules: { "no-unlisted-comments": noUnlistedComments, "no-stacked-doc-blocks": noStackedDocBlocks } } },
+        rules: { [`local/${rule}`]: ["error", ...options] },
+      },
+    ],
+  });
+  const [result] = await isolated.lintText(code, { filePath });
+  return result.messages;
+}
+
+const lintComments = (allowlist: AllowlistEntry[], code: string): Promise<ESLint.LintResult["messages"]> =>
+  lintWithRule("no-unlisted-comments", [{ allowlist }], code);
+
+describe("comment lint rules", () => {
+  it("reports every line, block and doc comment that the allowlist does not name", async () => {
+    const messages = await lintComments([], "// one\n/* two */\n/** three */\nexport const a = 1;\n");
+    expect(messages.map((message) => [message.messageId, message.line])).toEqual([
+      ["unlisted", 1],
+      ["unlisted", 2],
+      ["unlisted", 3],
+    ]);
+  });
+
+  it("matches an allowlisted comment whatever its comment markers and spacing", async () => {
+    const allowlist = [allowedEntry({ text: "Allowed doc text." }), allowedEntry({ text: "Second note." })];
+    const messages = await lintComments(allowlist, "/**\n * Allowed   doc\n * text.\n */\n//   Second note.\nexport const a = 1;\n");
+    expect(messages).toEqual([]);
+  });
+
+  it("lets one entry cover one comment of its own file only", async () => {
+    const twice = await lintComments([allowedEntry({ text: "Same." })], "// Same.\n// Same.\nexport const a = 1;\n");
+    expect(twice.map((message) => [message.messageId, message.line])).toEqual([["unlisted", 2]]);
+
+    const otherFile = await lintComments([allowedEntry({ file: "src/other.ts", text: "Same." })], "// Same.\n");
+    expect(otherFile.map((message) => message.messageId)).toEqual(["unlisted"]);
+  });
+
+  it("reports an allowlist entry whose comment is no longer in the file", async () => {
+    const messages = await lintComments([allowedEntry()], "export const a = 1;\n");
+    expect(messages.map((message) => message.messageId)).toEqual(["stale"]);
+    expect(messages[0].message).toContain("Allowed.");
+  });
+
+  it("reports an allowlist longer than 4 entries and accepts one of exactly 4", async () => {
+    const entries = (count: number): AllowlistEntry[] =>
+      Array.from({ length: count }, (_unused, index) => allowedEntry({ file: "src/other.ts", text: `Doc ${index}.` }));
+    const tooMany = await lintComments(entries(5), "export const a = 1;\n");
+    expect(tooMany.map((message) => message.messageId)).toEqual(["overCap"]);
+    expect(tooMany[0].message).toContain("5 comments");
+    expect(tooMany[0].message).toContain("cap is 4");
+    expect(await lintComments(entries(4), "export const a = 1;\n")).toEqual([]);
+  });
+
+  it("refuses an allowlist entry that gives no reason", async () => {
+    const { reason: _reason, ...withoutReason } = allowedEntry();
+    await expect(lintComments([withoutReason as AllowlistEntry], "// Allowed.\n")).rejects.toThrow(/reason/);
+  });
+
+  it("ships an allowlist of at most 4 entries, each with a reason and a file that exists", () => {
+    const allowlist = JSON.parse(readFileSync(resolve(root, "lint/comment-allowlist.json"), "utf8")) as AllowlistEntry[];
+    expect(allowlist.length).toBeLessThanOrEqual(4);
+    for (const entry of allowlist) {
+      expect(entry.reason.trim(), entry.text).not.toBe("");
+      expect(existsSync(resolve(root, entry.file)), entry.file).toBe(true);
+    }
+  });
+
+  it("reports a doc block that directly follows another doc block", async () => {
+    const messages = await lintWithRule("no-stacked-doc-blocks", [], "/** one */\n/** two */\n/** three */\nexport const a = 1;\n");
+    expect(messages.map((message) => [message.messageId, message.line])).toEqual([
+      ["stacked", 2],
+      ["stacked", 3],
+    ]);
   });
 });

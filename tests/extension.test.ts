@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -270,6 +270,16 @@ describe("compact-only extension", () => {
     expect(diagnostic).not.toHaveBeenCalled();
   });
 
+  it("keeps a fail-closed cancellation when the diagnostic channel itself throws", async () => {
+    const fx = await fixture({ mode: "tui" });
+    await writeUserConfig(fx.agentDir, { default: { thinkingLevel: "ultra" } });
+    const brokenNotifyUi = { notify: vi.fn(() => { throw new Error("notification channel down"); }), setStatus: vi.fn() };
+
+    await expect(fx.beforeCompact(event(), { ...fx.context, ui: brokenNotifyUi } as unknown as ExtensionContext)).resolves.toEqual({ cancel: true });
+    expect(brokenNotifyUi.notify).toHaveBeenCalledOnce();
+    expect(fx.modelRegistry.streamSimple).not.toHaveBeenCalled();
+  });
+
   it("names a removed session profile and the way out instead of a generic failure", async () => {
     const fx = await fixture();
     await writeProjectConfig(fx.cwd, { default: { model: "other/summarizer" } });
@@ -527,6 +537,20 @@ describe("compact-only extension", () => {
     await expect(fx.beforeCompact(large, fx.context)).resolves.toEqual({ cancel: true });
     expect(fx.modelRegistry.complete).not.toHaveBeenCalled();
     expect(diagnostic.mock.calls.flat().join(" ")).not.toContain("x".repeat(128));
+  });
+
+  it("bounds file tags in a replacement-prompt summary so a long file list cannot fail it", async () => {
+    const fx = await fixture();
+    await writeProjectConfig(fx.cwd, { default: { model: "other/summarizer", prompt: "summarize {{conversation}}" } });
+    fx.completions.push(assistantResponse("tagged summary"));
+    const read = new Set(Array.from({ length: 5_000 }, (_, index) => `src/generated/file-${index}.ts`));
+    const longFileList = event({ preparation: preparation({ fileOps: { read, written: new Set<string>(), edited: new Set<string>() } }) });
+
+    const result = await fx.beforeCompact(longFileList, fx.context) as { compaction: { summary: string } };
+
+    const tags = result.compaction.summary.slice("tagged summary".length);
+    expect(tags.length).toBeLessThanOrEqual(8_000);
+    expect(tags).toMatch(/\[\d+ more not shown\]/);
   });
 
   it("persists a session profile override and a reset marker through the Pi extension entry API", async () => {
@@ -797,6 +821,15 @@ describe("compact activity status", () => {
     expect(fx.ui.setStatus).toHaveBeenLastCalledWith("pi-controlled-compactor", undefined);
   });
 
+  it("labels a running compaction with a generic name when the configured summarizer model is unavailable", async () => {
+    const fx = await fixture({ mode: "tui" });
+    await writeProjectConfig(fx.cwd, { default: { model: "other/missing" } });
+
+    await expect(fx.beforeCompact(event({ reason: "threshold" }), fx.context)).resolves.toEqual({ cancel: true });
+    expect(fx.ui.setStatus).toHaveBeenCalledWith("pi-controlled-compactor", "Auto compact (configured summarizer)");
+    expect(fx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("could not produce a summary"), "error");
+  });
+
   it("clears the status on fail-closed failures without claiming success", async () => {
     const fx = await fixture({ mode: "tui" });
     await writeProjectConfig(fx.cwd, { default: { prompt: "summarize {{conversation}}" } });
@@ -1036,6 +1069,18 @@ describe("idle compaction after the prompt cache goes cold", () => {
     await fx.endRun();
     vi.advanceTimersByTime(24 * 60 * 60_000);
     expect(fx.compact).not.toHaveBeenCalled();
+  });
+
+  it("/compact-idle keeps the permissions of an existing config file", async () => {
+    const fx = await idleFixture();
+    await writeUserConfig(fx.agentDir, { default: { model: "other/summarizer" } });
+    const file = join(fx.agentDir, "pi-controlled-compactor.json");
+    await chmod(file, 0o640);
+
+    await fx.commands.get("compact-idle")!.handler("on", fx.context as never);
+
+    expect((await stat(file)).mode & 0o777).toBe(0o640);
+    expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ default: { model: "other/summarizer", idleCompact: { enabled: true } } });
   });
 
   it("/compact-idle status names a higher layer that overrides the global setting", async () => {

@@ -2,45 +2,32 @@ import { access, chmod, mkdir, readFile, rename, stat, writeFile } from "node:fs
 import { constants } from "node:fs";
 import { join } from "node:path";
 
-/** Pi model thinking levels: `off` plus pi-ai's `ThinkingLevel`, as Pi's `/thinking` command orders them. */
 export type CompactThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
 export const CONFIG_FILE_NAME = "pi-controlled-compactor.json";
 export const SESSION_PROFILE_ENTRY = "pi-controlled-compactor:profile";
 
 export interface CompactProfile {
-  /** Exact provider/modelId used for compaction only. */
   model?: string;
-  /** Replacement prompt. When omitted, the native Pi prompt is retained. */
   prompt?: string;
-  /** Compact-only summarizer thinking level; never changes the chat session's thinking setting. */
   thinkingLevel?: CompactThinkingLevel;
-  /** An explicit native choice suppresses every inherited profile field. */
   mode?: "native";
-  /** Configured failures fail compaction unless native fallback was explicitly requested. */
   failurePolicy?: "fail" | "native";
-  /** Compact an idle session after its prompt cache went cold. `false` is `{ enabled: false }`. */
   idleCompact?: IdleCompactConfig;
 }
 
-/** One layer's idle-compaction fields; merged per field with the same precedence as the profile. */
 export interface IdleCompactConfig {
-  /** Defaults to true once any layer configures idle compaction. */
   enabled?: boolean;
-  /** Minutes without activity after a run ends; set this to the chat provider's cache retention. */
   afterIdleMinutes?: number;
-  /** Skip idle compaction below this many context tokens. */
   minContextTokens?: number;
 }
 
-/** Resolved, enabled idle-compaction policy. */
 export interface IdleCompactOptions {
   afterIdleMinutes: number;
   minContextTokens: number;
 }
 
 export const DEFAULT_IDLE_AFTER_MINUTES = 60;
-/** Below this a cold-cache resend is cheaper than a summary call. */
 export const DEFAULT_IDLE_MIN_CONTEXT_TOKENS = 50_000;
 const IDLE_FIELDS = ["enabled", "afterIdleMinutes", "minContextTokens"] as const;
 
@@ -165,22 +152,23 @@ function parseProfileMap(value: unknown, where: string): Record<string, CompactP
   return profiles;
 }
 
+function jsonErrorLocation(text: string, error: unknown): string {
+  const message = error instanceof Error ? error.message : "";
+  const position = /\bposition (\d+)/.exec(message);
+  const atEnd = /end of JSON input/i.test(message);
+  if (!position && !atEnd) return "";
+  const offset = position ? Math.min(Number(position[1]), text.length) : text.length;
+  const before = text.slice(0, offset).split("\n");
+  return ` (line ${before.length}, column ${before[before.length - 1].length + 1})`;
+}
+
 export function parseConfigFile(text: string, source: string): ProfileConfigFile {
   let raw: unknown;
   let jsonLocation: string | undefined;
   try {
     raw = JSON.parse(text);
   } catch (error) {
-    // Report only the location: JSON engine messages can quote parts of the file.
-    const message = error instanceof Error ? error.message : "";
-    const position = /\bposition (\d+)/.exec(message);
-    const atEnd = /end of JSON input/i.test(message);
-    jsonLocation = "";
-    if (position || atEnd) {
-      const offset = position ? Math.min(Number(position[1]), text.length) : text.length;
-      const before = text.slice(0, offset).split("\n");
-      jsonLocation = ` (line ${before.length}, column ${before[before.length - 1].length + 1})`;
-    }
+    jsonLocation = jsonErrorLocation(text, error);
   }
   if (jsonLocation !== undefined) throw new Error(`${source} is not valid JSON${jsonLocation}`);
   if (!isObject(raw)) throw new Error(`${source} must contain a JSON object`);
@@ -205,11 +193,19 @@ async function readConfig(path: string): Promise<ProfileConfigFile> {
   }
 }
 
-/**
- * Changes only `default.idleCompact` in the user config file, keeping every other field. The
- * result is validated before it is written, so a command can never leave a broken file; an
- * existing invalid file is reported, never overwritten. The write is atomic and keeps the mode.
- */
+function serializeValidatedConfig(raw: Record<string, unknown>, path: string): string {
+  const text = `${JSON.stringify(raw, null, 2)}\n`;
+  parseConfigFile(text, path);
+  return text;
+}
+
+async function writeFileAtomically(path: string, text: string, mode: number): Promise<void> {
+  const temporary = `${path}.${process.pid}.tmp`;
+  await writeFile(temporary, text, { encoding: "utf8", mode });
+  await chmod(temporary, mode);
+  await rename(temporary, path);
+}
+
 export async function updateUserIdleDefault(
   agentDir: string,
   update: (current: IdleCompactConfig | undefined) => IdleCompactConfig,
@@ -228,16 +224,11 @@ export async function updateUserIdleDefault(
     if (!(isObject(error) && error.code === "ENOENT")) throw error;
     raw = { default: { idleCompact: update(undefined) } };
   }
-  const text = `${JSON.stringify(raw, null, 2)}\n`;
-  parseConfigFile(text, path);
+  const text = serializeValidatedConfig(raw, path);
   await mkdir(agentDir, { recursive: true });
-  const temporary = `${path}.${process.pid}.tmp`;
-  await writeFile(temporary, text, { encoding: "utf8", mode });
-  await chmod(temporary, mode);
-  await rename(temporary, path);
+  await writeFileAtomically(path, text, mode);
 }
 
-/** Where the effective idle setting for a session comes from, for status reports. */
 export function describeIdleSource(
   config: LoadedProfileConfig,
   activeChatModel: string | undefined,
@@ -272,8 +263,6 @@ async function hasPiTrustCompanion(cwd: string): Promise<boolean> {
 }
 
 export async function loadProfileConfig(agentDir: string, cwd: string, projectTrusted: boolean): Promise<LoadedProfileConfig> {
-  // Both reads join one Promise.all immediately: a user-file rejection that settles while the
-  // trust check is pending must never become an unhandled rejection (Pi exits on those).
   const [user, project] = await Promise.all([
     readConfig(join(agentDir, CONFIG_FILE_NAME)),
     (async (): Promise<ProfileConfigFile> => (
@@ -345,15 +334,6 @@ export function resolveProfile(
   return mergeProfileLayers(layers);
 }
 
-/**
- * Idle policy for the active chat model, with the same layers and precedence as `resolveProfile`
- * (session > project model > user model > project default > user default). Fields merge one by
- * one. It is resolved apart from the summarizer fields because it is a trigger, not a summarizer
- * choice: a profile with only `idleCompact` keeps Pi's native summarizer. A `native` layer means
- * Pi's own behavior, which has no idle compaction: when nothing above configured idle compaction,
- * it ends inheritance, exactly as it does for summarizer fields; a session `native` override
- * always turns it off.
- */
 export function resolveIdleCompact(
   config: LoadedProfileConfig,
   activeChatModel: string | undefined,

@@ -1,6 +1,9 @@
 import js from '@eslint/js'
 import { defineConfig } from 'eslint/config'
 import tseslint from 'typescript-eslint'
+import commentAllowlist from './lint/comment-allowlist.json' with { type: 'json' }
+import noStackedDocBlocks from './lint/no-stacked-doc-blocks.mjs'
+import noUnlistedComments from './lint/no-unlisted-comments.mjs'
 
 const timerMessage = 'Timers live only in the idle scheduler, src/idle-compact.ts. Do not time or defer your way out of an ordering race: fix the ordering itself (await the thing, or hand it over explicitly).'
 
@@ -38,6 +41,8 @@ const abortSignalTimeout = {
 
 const deferralNames = ['setTimeout', 'setInterval', 'setImmediate', 'queueMicrotask', 'nextTick']
 
+const local = { rules: { 'no-unlisted-comments': noUnlistedComments, 'no-stacked-doc-blocks': noStackedDocBlocks } }
+
 const unusedVars = ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_', caughtErrorsIgnorePattern: '^_' }]
 
 export default defineConfig(
@@ -51,7 +56,9 @@ export default defineConfig(
     languageOptions: {
       parserOptions: { projectService: true, tsconfigRootDir: import.meta.dirname },
     },
+    plugins: { local },
     rules: {
+      'local/no-unlisted-comments': ['error', { allowlist: commentAllowlist }],
       eqeqeq: 'error',
       'no-console': 'error',
       'no-restricted-syntax': [
@@ -92,7 +99,9 @@ export default defineConfig(
   {
     files: ['tests/**/*.ts', 'scripts/**/*.ts'],
     extends: [js.configs.recommended, tseslint.configs.recommended],
+    plugins: { local },
     rules: {
+      'local/no-stacked-doc-blocks': 'error',
       eqeqeq: 'error',
       '@typescript-eslint/no-unused-vars': unusedVars,
     },
@@ -100,7 +109,8 @@ export default defineConfig(
   {
     files: ['**/*.mjs'],
     extends: [js.configs.recommended],
-    rules: { eqeqeq: 'error' },
+    plugins: { local },
+    rules: { 'local/no-stacked-doc-blocks': 'error', eqeqeq: 'error' },
     languageOptions: {
       globals: {
         process: 'readonly',

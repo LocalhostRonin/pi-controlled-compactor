@@ -10,7 +10,6 @@ import type { CompactProfile } from "./config.ts";
 
 type CompactResponse = Awaited<ReturnType<ExtensionContext["modelRegistry"]["complete"]>>;
 
-/** Request passed across the compact-only whole-summary replacement seam. */
 export interface CustomSummaryRequest {
   event: SessionBeforeCompactEvent;
   context: ExtensionContext;
@@ -40,6 +39,7 @@ export class CompactInputBudgetError extends Error {
 }
 
 const MAX_REPLACEMENT_SUMMARY_CHARS = 32_000;
+const MAX_FILE_TAG_CHARS = Math.floor(MAX_REPLACEMENT_SUMMARY_CHARS / 4);
 const SUMMARY_SYSTEM_PROMPT =
   "You are a compaction summarizer. Write a concise, accurate summary of the supplied conversation that lets the assistant continue the user's work. Do not answer the conversation or continue it; output only the summary.";
 const TEMPLATE_KEYS = new Set([
@@ -49,10 +49,6 @@ const TEMPLATE_KEYS = new Set([
   "customInstructions",
 ]);
 
-/**
- * Effective compact-only reasoning level: the profile field wins per-field over the chat
- * session's thinking level. `off` and absent-with-chat-off both mean "send no reasoning field".
- */
 function compactReasoningLevel(profile: CompactProfile, context: ExtensionContext): ThinkingLevel | undefined {
   const level = profile.thinkingLevel ?? context.thinkingLevel;
   return level !== undefined && level !== "off" ? level : undefined;
@@ -144,6 +140,10 @@ function withCarriedFileOps(request: CustomSummaryRequest): SessionBeforeCompact
   return { ...request.event.preparation, fileOps: { read, written, edited } };
 }
 
+function piWritesSplitTurnSection(preparation: SessionBeforeCompactEvent["preparation"]): boolean {
+  return preparation.isSplitTurn && preparation.turnPrefixMessages.length > 0;
+}
+
 function assertNativeModelBudget(request: CustomSummaryRequest): void {
   const { event, model } = request;
   const preparation = event.preparation;
@@ -164,7 +164,7 @@ function assertNativeModelBudget(request: CustomSummaryRequest): void {
     }
   };
 
-  if (preparation.isSplitTurn && preparation.turnPrefixMessages.length > 0) {
+  if (piWritesSplitTurnSection(preparation)) {
     if (preparation.messagesToSummarize.length > 0) {
       check(
         "history",
@@ -188,10 +188,6 @@ function appendFileTags(summary: string, fileTags: string): string {
   return `${summary.trim()}${fileTags}`;
 }
 
-/**
- * Visible file tags, bounded to `maxChars`. Modified files keep priority; omitted paths are
- * counted in the tag, and `details` keeps the complete lists for later compactions.
- */
 export function formatFileOperations(readFiles: string[], modifiedFiles: string[], maxChars = Number.POSITIVE_INFINITY): string {
   const render = (read: string[], modified: string[], omittedRead: number, omittedModified: number) => {
     const sections: string[] = [];
@@ -204,9 +200,8 @@ export function formatFileOperations(readFiles: string[], modifiedFiles: string[
   };
   const full = render(readFiles, modifiedFiles, 0, 0);
   if (full.length <= maxChars) return full;
-  // Omit read files first, then modified files; find the fewest omissions that fit.
   const total = readFiles.length + modifiedFiles.length;
-  const withOmitted = (omitted: number) => {
+  const renderOmittingReadFilesFirst = (omitted: number) => {
     const read = Math.max(0, readFiles.length - omitted);
     const modified = Math.max(0, modifiedFiles.length - Math.max(0, omitted - readFiles.length));
     return render(readFiles.slice(0, read), modifiedFiles.slice(0, modified), readFiles.length - read, modifiedFiles.length - modified);
@@ -215,30 +210,31 @@ export function formatFileOperations(readFiles: string[], modifiedFiles: string[
   let high = total;
   while (low < high) {
     const middle = Math.floor((low + high) / 2);
-    if (withOmitted(middle).length <= maxChars) high = middle;
+    if (renderOmittingReadFilesFirst(middle).length <= maxChars) high = middle;
     else low = middle + 1;
   }
-  const text = withOmitted(low);
+  const fewestOmissions = low;
+  const text = renderOmittingReadFilesFirst(fewestOmissions);
   return text.length <= maxChars ? text : "";
 }
 
 const SPLIT_TURN_MARKER = "\n\n---\n\n**Turn Context (split turn):**\n\n";
 
-/** Label Pi's split input segments without assuming either contains fresher facts. */
-function labelSplitTurnSegments(summary: string, preparation: SessionBeforeCompactEvent["preparation"]): string {
-  // Same condition under which Pi's compact() writes the split-turn section.
-  if (!preparation.isSplitTurn || preparation.turnPrefixMessages.length === 0) return summary;
+function findSingleSplitBoundary(summary: string): number | undefined {
   const boundary = summary.indexOf(SPLIT_TURN_MARKER);
-  if (boundary < 0 || summary.indexOf(SPLIT_TURN_MARKER, boundary + SPLIT_TURN_MARKER.length) >= 0) {
-    // Unknown or ambiguous upstream format: never guess the split boundary.
-    return summary;
-  }
+  if (boundary < 0 || summary.indexOf(SPLIT_TURN_MARKER, boundary + SPLIT_TURN_MARKER.length) >= 0) return undefined;
+  return boundary;
+}
+
+function labelSplitTurnSegments(summary: string, preparation: SessionBeforeCompactEvent["preparation"]): string {
+  if (!piWritesSplitTurnSection(preparation)) return summary;
+  const boundary = findSingleSplitBoundary(summary);
+  if (boundary === undefined) return summary;
   const historyLabel = "> [HISTORY] Summary of messages before the split turn; progress and next steps may be outdated.";
   const turnPrefixLabel = "> [TURN_PREFIX] Summary of the earlier part of the split turn, before retained messages; it may quote older material. Resolve status conflicts using explicit completion evidence and retained messages, not section order alone.";
   return `${summary.slice(0, boundary)}\n\n${historyLabel}${SPLIT_TURN_MARKER}${turnPrefixLabel}\n\n${summary.slice(boundary + SPLIT_TURN_MARKER.length)}`;
 }
 
-/** Uses Pi's exported compact helper, retaining its prompt, split handling, and file tracking. */
 export async function summarizeWithPiPrompt(request: CustomSummaryRequest): Promise<CompactionResult> {
   const { event, context, model, profile } = request;
   const stream: Parameters<typeof compact>[7] = (streamModel, providerContext, options) => {
@@ -279,7 +275,6 @@ export async function summarizeWithPiPrompt(request: CustomSummaryRequest): Prom
   };
 }
 
-/** Whole-summary replacement adapter. The conversation and split-prefix inputs occupy distinct prompt slots. */
 export const promptSummaryAdapter: CompactSummaryAdapter = {
   async summarize(request) {
     const { event, context, model, profile } = request;
@@ -293,9 +288,8 @@ export const promptSummaryAdapter: CompactSummaryAdapter = {
       customInstructions: event.customInstructions ?? "",
     });
     event.signal.throwIfAborted();
-    // File tags are known before the request; bound them so they cannot fail a paid summary.
     const files = compactFiles(request);
-    const fileTags = formatFileOperations(files.readFiles, files.modifiedFiles, Math.floor(MAX_REPLACEMENT_SUMMARY_CHARS / 4));
+    const fileTags = formatFileOperations(files.readFiles, files.modifiedFiles, MAX_FILE_TAG_CHARS);
 
     const maxTokens = Math.min(
       Math.floor(0.8 * prep.settings.reserveTokens),

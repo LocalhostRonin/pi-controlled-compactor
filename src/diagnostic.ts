@@ -5,6 +5,6 @@ export function reportConfiguredFailure(context: ExtensionContext, message: stri
     if (context.hasUI) context.ui.notify(message, level);
     else console.error(`[pi-controlled-compactor] ${message}`);
   } catch {
-    // Diagnostics must not turn a fail-closed cancellation into an implicit native fallback.
+    return;
   }
 }

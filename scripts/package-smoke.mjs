@@ -26,7 +26,7 @@ try {
   const tgz = join(work, packed[0].filename);
 
   // 1) contents: compiled output and docs only
-  const bad = files.filter((file) => /^(src|tests|scripts|e2e-artifacts)\//.test(file) || /\.map$/.test(file) || /(^|\/)\.(env|pi)/.test(file));
+  const bad = files.filter((file) => /^(src|tests|scripts|lint|e2e-artifacts)\//.test(file) || /\.map$/.test(file) || /(^|\/)\.(env|pi)/.test(file));
   if (bad.length) fail(`unexpected files in tarball: ${bad.join(", ")}`);
   for (const need of ["dist/index.js", "dist/index.d.ts", "README.md", "LICENSE", "CHANGELOG.md", "package.json"]) {
     if (!files.includes(need)) fail(`missing ${need}`);

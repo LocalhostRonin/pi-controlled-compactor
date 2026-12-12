@@ -60,20 +60,16 @@ function validateResult(
   }
 }
 
-/**
- * Truthful bounded description of what this attempt uses as its summarizer: the exact resolved
- * model ID. Never throws and never inspects conversation content; a description failure
- * degrades to a generic label that the terminal compact events still clear.
- */
+const GENERIC_SUMMARIZER_LABEL = "configured summarizer";
+
 function summarizerStatusDetail(context: ExtensionContext, profile: CompactProfile): string {
   try {
     return chooseModel(profile, context).id;
   } catch {
-    return "configured summarizer";
+    return GENERIC_SUMMARIZER_LABEL;
   }
 }
 
-/** Configuration errors name a file and field, never file contents. */
 function configErrorMessage(error: unknown): string {
   const message = error instanceof Error ? error.message : "";
   return message.trim() ? message.trim().replace(/\.$/, "") : "unknown configuration error";
@@ -96,6 +92,10 @@ async function runConfiguredSummary(
   }
   validateResult(event, result);
   return result;
+}
+
+function interceptsCompaction(profile: CompactProfile | undefined): profile is CompactProfile {
+  return profile !== undefined && profile.mode !== "native" && (Boolean(profile.model) || Boolean(profile.prompt));
 }
 
 function getCurrentSessionProfile(context: ExtensionContext): string | undefined {
@@ -147,7 +147,6 @@ function describeGlobalIdle(config: IdleCompactConfig | undefined): string {
   });
 }
 
-/** `/compact-idle [on [minutes]|off|status]`: the global (user default) idle setting plus this session's effective one. */
 async function idleCommand(args: string, context: ExtensionCommandContext, agentDir: string): Promise<void> {
   const words: Array<string | undefined> = args.trim().split(/\s+/).filter(Boolean);
   const [action = "status", minutesArg, ...rest] = words;
@@ -211,7 +210,6 @@ export function registerControlledCompactor(
     let profile: CompactProfile | undefined;
     try {
       const sessionProfile = getCurrentSessionProfile(context);
-      // A session-level native choice must work even when a configuration file is broken.
       if (sessionProfile === "native") {
         status.clearOnNativePassThrough(context);
         return undefined;
@@ -229,8 +227,7 @@ export function registerControlledCompactor(
       return { cancel: true };
     }
 
-    // No profile, an empty profile, or an explicit native profile means Pi owns compaction exactly.
-    if (!profile || profile.mode === "native" || (!profile.model && !profile.prompt)) {
+    if (!interceptsCompaction(profile)) {
       status.clearOnNativePassThrough(context);
       return undefined;
     }
@@ -257,7 +254,6 @@ export function registerControlledCompactor(
     }
   });
 
-  // Terminal compact lifecycle events clear the transient status without false success.
   pi.on("session_compact", (_event, context) => {
     idle.cancel();
     status.handleCompact(context);
@@ -268,7 +264,6 @@ export function registerControlledCompactor(
     status.handleShutdown(context);
   });
 
-  // Idle compaction: a run's end starts the cold-cache timer; any new activity ends it.
   pi.on("agent_end", (_event, context) => idle.schedule(context));
   pi.on("agent_start", () => idle.cancel());
   pi.on("input", () => idle.cancel());

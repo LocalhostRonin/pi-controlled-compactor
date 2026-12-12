@@ -75,9 +75,6 @@ describe("compact profile configuration", () => {
 
   it("rejects malformed, unknown, and non-native mode fields instead of silently using Pi defaults", () => {
     expect(() => parseConfigFile("{bad json", "fixture")).toThrow("not valid JSON");
-    // Locations only: engine messages can quote file contents.
-    expect(() => parseConfigFile('{\n  "default": oops-SECRET\n}', "fixture")).toThrow(/^fixture is not valid JSON( \(line 2, column \d+\))?$/);
-    expect(() => parseConfigFile('{\n  "default": {', "fixture")).toThrow(/^fixture is not valid JSON \(line 2, column 15\)$/);
     expect(() => parseConfigFile('{"future":true}', "fixture")).toThrow("unknown field");
     expect(() => parseConfigFile('{"default":{"prompt":"Sum {{history}}"}}', "fixture"))
       .toThrow("fixture.default.prompt has unsupported placeholder {{history}}");
@@ -86,6 +83,11 @@ describe("compact profile configuration", () => {
     expect(() => parseConfigFile('{"default":{"mode":"custom"}}', "fixture")).toThrow('must be "native"');
     expect(() => parseConfigFile('{"models":{"provider/":{"model":"other/model"}}}', "fixture")).toThrow("provider/modelId key");
     expect(() => parseConfigFile('{"profiles":{"native":{"model":"other/model"}}}', "fixture")).toThrow("not a selectable profile name");
+  });
+
+  it("reports only the line and column of invalid JSON, never text quoted from the file", () => {
+    expect(() => parseConfigFile('{\n  "default": oops-SECRET\n}', "fixture")).toThrow(/^fixture is not valid JSON( \(line 2, column \d+\))?$/);
+    expect(() => parseConfigFile('{\n  "default": {', "fixture")).toThrow(/^fixture is not valid JSON \(line 2, column 15\)$/);
   });
 
   it("accepts every Pi thinking level and resolves thinkingLevel per field like model", () => {
@@ -166,9 +168,16 @@ describe("compact profile configuration", () => {
     // A session native override is Pi's own behavior, which has no idle compaction.
     expect(resolveIdleCompact(config, "openai-codex/gpt-6-astra", "native")).toBeUndefined();
     expect(() => resolveIdleCompact(config, "openai-codex/gpt-6-astra", "gone")).toThrow(/gone/);
-    // A trigger-only profile is not a summarizer profile: compaction itself stays native.
+  });
+
+  it("keeps compaction native for a profile that only configures idle compaction", () => {
+    const user = parseConfigFile(JSON.stringify({
+      default: { idleCompact: { afterIdleMinutes: 45 } },
+      models: { "chat/model": { model: "google/summarizer", idleCompact: { minContextTokens: 200000 } } },
+    }), "user.json");
+    const config: LoadedProfileConfig = { user, project: {} };
     expect(resolveProfile(config, "other/model", undefined)).toBeUndefined();
-    expect(resolveProfile(config, "openai-codex/gpt-6-astra", undefined)).toEqual({ model: "google/gemini-3.8-flash" });
+    expect(resolveProfile(config, "chat/model", undefined)).toEqual({ model: "google/summarizer" });
   });
 
   it("treats idle compaction as off until configured, defaults its fields, and lets native end inheritance", () => {

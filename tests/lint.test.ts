@@ -1,7 +1,9 @@
-import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
-import { posix, resolve, sep } from "node:path";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, posix, resolve } from "node:path";
 import { ESLint } from "eslint";
 import { describe, expect, it } from "vitest";
+import bannedMembers from "../lint/banned-members.mjs";
 import layerImports from "../lint/layer-imports.mjs";
 import noStackedDocBlocks from "../lint/no-stacked-doc-blocks.mjs";
 import noUnlistedComments from "../lint/no-unlisted-comments.mjs";
@@ -22,7 +24,16 @@ const STORE_FILE = "src/store/config-files.ts";
 const PI_FILE = "src/pi/summary-adapter.ts";
 const ROOT_FILE = "src/index.ts";
 
+// The one file allowed to trigger a compaction (and to call setTimeout); an on-disk file, so it does not count against the default project's 8 either.
+const OWNER_FILE = "src/pi/idle-compact.ts";
+const EXTENSION_FILE = "src/pi/extension.ts";
+const DIAGNOSTIC_FILE = "src/pi/diagnostic.ts";
+const LAYER_FILES = [CORE_FILE, STORE_FILE, PI_FILE, DIAGNOSTIC_FILE, OWNER_FILE, ROOT_FILE, PROBE_FILE];
+
 const LAYER_RULE = "local/layer-imports";
+const MEMBERS_RULE = "local/banned-members";
+const GLOBALS_RULE = "no-restricted-globals";
+const SYNTAX_RULE = "no-restricted-syntax";
 
 // The repo config, with type information for the in-memory fixtures served by the tsconfig's default project.
 const eslint = new ESLint({
@@ -56,11 +67,50 @@ async function expectBanned(code: string, filePath: string, ruleId: string, mess
   ).toBe(true);
 }
 
+const BAN_RULES = new Set(["no-restricted-imports", SYNTAX_RULE, GLOBALS_RULE, MEMBERS_RULE, LAYER_RULE]);
+
 async function expectClear(code: string, filePath: string): Promise<void> {
-  const restricted = (await lint(code, filePath)).filter(
-    (message) => message.ruleId === "no-restricted-imports" || message.ruleId === "no-restricted-syntax" || message.ruleId === LAYER_RULE,
-  );
+  const restricted = (await lint(code, filePath)).filter((message) => message.ruleId !== null && BAN_RULES.has(message.ruleId));
   expect(restricted.map((message) => message.message), `${filePath}: ${code}`).toEqual([]);
+}
+
+interface BanCase {
+  code: string;
+  ruleId: string;
+  message: string;
+}
+
+// One statement per line, so a report's line names the statement that earned it.
+async function messagesByLine(lines: string[], filePath: string, header: string[] = []): Promise<ESLint.LintResult["messages"][]> {
+  const messages = await lint([...header, ...lines, ""].join("\n"), filePath);
+  expect(messages.filter((message) => message.fatal), `${filePath}: parse errors`).toEqual([]);
+  expect(
+    messages.filter((message) => message.ruleId === MEMBERS_RULE && message.line <= header.length),
+    `${filePath}: a member ban fired in the header`,
+  ).toEqual([]);
+  return lines.map((_line, index) => messages.filter((message) => message.line === header.length + index + 1));
+}
+
+async function banCaseFailures(cases: BanCase[], filePath: string, header: string[] = []): Promise<string[]> {
+  const perLine = await messagesByLine(cases.map((banCase) => banCase.code), filePath, header);
+  return cases.flatMap((banCase, index) => {
+    const reports = perLine[index].filter((message) => message.ruleId === banCase.ruleId);
+    if (reports.length === 1 && reports[0].message.includes(banCase.message)) return [];
+    return [`${filePath}: ${banCase.code}  ->  ${JSON.stringify(perLine[index].map((message) => [message.ruleId, message.message]))}`];
+  });
+}
+
+function listTree(directory: string): string[] {
+  const names: string[] = [];
+  const visit = (relativeDirectory: string): void => {
+    for (const entry of readdirSync(resolve(directory, relativeDirectory), { withFileTypes: true })) {
+      const name = posix.join(relativeDirectory, entry.name);
+      names.push(name);
+      if (entry.isDirectory()) visit(name);
+    }
+  };
+  visit("");
+  return names;
 }
 
 function importForms(specifier: string, tag: string): string[] {
@@ -82,6 +132,206 @@ function importForms(specifier: string, tag: string): string[] {
   return forms.map((form, index) => form(`${tag}${index}`));
 }
 
+const COMPACTION_MESSAGE = "Only src/pi/idle-compact.ts triggers a compaction.";
+const REDECLARED_MESSAGE = "Do not re-declare pi's compaction trigger";
+const TIMER_MESSAGE = "Timers live only in the idle scheduler, src/pi/idle-compact.ts.";
+const LOADER_MESSAGE = "Imports are static: loading a module by name";
+const FILE_MESSAGE = "Files are read and written only under src/store/.";
+const MAPPED_MESSAGE = "A mapped type with an as clause renames members";
+
+const COMPACTION_HEADER = [
+  'import * as pi from "@earendil-works/pi-coding-agent";',
+  'import { compact, type AgentSession, type ExtensionCommandContext, type ExtensionContext, type ExtensionContextActions, type ExtensionToolContext, type RpcClient } from "@earendil-works/pi-coding-agent";',
+  "interface Sub extends ExtensionContext { extra: number }",
+  'type Triggerable = Pick<ExtensionContext, "compact">;',
+  'type Trigger = ExtensionContext["compact"];',
+  "type ContextKey = keyof ExtensionContext;",
+  "declare const ctx: ExtensionContext;",
+  "declare const maybe: ExtensionContext | undefined;",
+  "declare const command: ExtensionCommandContext;",
+  "declare const toolContext: ExtensionToolContext;",
+  "declare const actions: ExtensionContextActions;",
+  "declare const session: AgentSession;",
+  "declare const client: RpcClient;",
+  "declare const sub: Sub;",
+  "declare const picked: Triggerable;",
+  "declare const wrapper: { inner: ExtensionContext };",
+  "declare const wrappers: ExtensionContext[];",
+  'declare const key: "compact";',
+  'declare const unionKey: "compact" | "cwd";',
+  "declare const anyKey: ContextKey;",
+  'declare const mapped: { [K in "compact"]: () => void };',
+  'declare const recorded: Record<"compact", () => void>;',
+];
+
+// Every way to reach the member that pi declares as compact: the type checker resolves each to that declaration.
+const COMPACTION_REACHED = [
+  "ctx.compact();",
+  "maybe?.compact();",
+  "ctx.compact?.();",
+  'ctx["compact"]();',
+  "ctx[`compact`]();",
+  "ctx[key]();",
+  "void ctx[unionKey];",
+  "void ctx[anyKey];",
+  "ctx.compact.call(ctx);",
+  "const bound = ctx.compact.bind(ctx); void bound;",
+  "const handler = ctx.compact; void handler;",
+  "void [ctx.compact];",
+  "const { compact: renamed } = ctx; void renamed;",
+  "const { compact } = ctx; void compact;",
+  "const { [key]: computed } = ctx; void computed;",
+  'const { "compact": quoted } = ctx; void quoted;',
+  "const { compact = () => undefined } = ctx; void compact;",
+  "const fromParameter = ({ compact: c }: ExtensionContext): void => void c; void fromParameter;",
+  "const { inner: { compact: nested } } = wrapper; void nested;",
+  "let target: unknown; ({ compact: target } = ctx); void target;",
+  "let compact: unknown; ({ compact } = ctx); void compact;",
+  'let target: unknown; ({ "compact": target } = ctx); void target;',
+  "let target: unknown; ({ [key]: target } = ctx); void target;",
+  "let target: unknown; ({ inner: { compact: target } } = wrapper); void target;",
+  'let target: unknown; ({ inner: { "compact": target } } = wrapper); void target;',
+  "let target: unknown; for ({ compact: target } of wrappers) void target;",
+  'let target: unknown; for ({ "compact": target } of wrappers) void target;',
+  "picked.compact();",
+  "({ ...ctx }).compact();",
+  "const { cwd, ...rest } = ctx; void cwd; rest.compact();",
+  "sub.compact();",
+  "const through = <T extends ExtensionContext>(value: T): void => value.compact(); void through;",
+  "command.compact();",
+  "toolContext.compact();",
+  "actions.compact();",
+  "void session.compact();",
+  "void client.compact();",
+  "wrappers.forEach((c) => c.compact());",
+  'maybe?.["compact"]?.();',
+  "const through = <K extends ContextKey>(name: K): unknown => ctx[name]; void through;",
+];
+
+// A member named compact that src declares, or that a mapped type made, is a second way to compact, past the symbol check.
+const COMPACTION_REDECLARED = [
+  "mapped.compact();",
+  "recorded.compact();",
+  "const { compact } = recorded; void compact;",
+  "interface Declared { compact(): void }",
+  "type Declared = { compact: () => void };",
+  "class Declared { compact(): void { return; } }",
+  "class Declared { compact = (): void => undefined; }",
+  "class Declared { constructor(readonly compact: () => void) {} }",
+  "class Declared { get compact(): number { return 1; } }",
+  "class Declared { accessor compact = 1; }",
+  "abstract class Declared { abstract compact(): void; }",
+  "const declared = { compact() { return 1; } }; void declared;",
+  "const declared = { compact: () => undefined }; void declared;",
+  'const declared = { "compact": () => undefined }; void declared;',
+  "const declared = { [key]: () => undefined }; void declared;",
+  "const declared = { [`compact`]: () => undefined }; void declared;",
+  "const declared = { get compact() { return 1; } }; void declared;",
+  "const declared = { compact }; void declared;",
+  "const takes = (value: { compact(): void }): void => value.compact(); void takes;",
+  "const takes = (value: { readonly compact: number }): number => value.compact; void takes;",
+];
+
+const COMPACTION_UNTOUCHED = [
+  "void compact;",
+  "void pi.compact;",
+  'void pi["compact"];',
+  "void compact.name;",
+  "const summarize: typeof compact = compact; void summarize;",
+  "const bound = pi.compact.bind(undefined); void bound;",
+  'let trigger: ExtensionContext["compact"] | undefined; void trigger;',
+  'let triggerable: Pick<ExtensionContext, "compact"> | undefined; void triggerable;',
+  'let name: keyof ExtensionContext = "cwd"; void name;',
+  "void ctx.cwd;",
+];
+
+const block = (code: string): string => `{ ${code} }`;
+
+const HATCH_HEADER = ["export {};"];
+
+const HATCHES: BanCase[] = [
+  { code: "void globalThis;", ruleId: GLOBALS_RULE, message: "globalThis and global reach any global by name" },
+  { code: "void global;", ruleId: GLOBALS_RULE, message: "globalThis and global reach any global by name" },
+  { code: "void Reflect.ownKeys({});", ruleId: GLOBALS_RULE, message: "Reflect reaches members by computed name" },
+  { code: 'void eval("1");', ruleId: GLOBALS_RULE, message: "eval runs code built from a string" },
+  { code: 'void new Function("return 1");', ruleId: GLOBALS_RULE, message: "Function and new Function build code from a string" },
+  { code: 'void require("x");', ruleId: GLOBALS_RULE, message: "require and module load modules by name" },
+  { code: "void module.exports;", ruleId: GLOBALS_RULE, message: "require and module load modules by name" },
+  { code: "void import.meta.url;", ruleId: SYNTAX_RULE, message: "import.meta reaches files and modules by name" },
+  { code: 'declare module "x" { export const z: number }', ruleId: SYNTAX_RULE, message: "An ambient declaration" },
+  { code: "declare global { var leak: number }", ruleId: SYNTAX_RULE, message: "An ambient declaration" },
+  { code: 'void createRequire("x");', ruleId: SYNTAX_RULE, message: LOADER_MESSAGE },
+  { code: 'void process.getBuiltinModule("node:vm");', ruleId: MEMBERS_RULE, message: LOADER_MESSAGE },
+  { code: "void process.mainModule;", ruleId: MEMBERS_RULE, message: LOADER_MESSAGE },
+  { code: "void process.dlopen;", ruleId: MEMBERS_RULE, message: "process.dlopen loads a native addon" },
+  { code: "void AbortSignal.timeout(5);", ruleId: GLOBALS_RULE, message: "AbortSignal.timeout is a timer" },
+  { code: "void process.nextTick;", ruleId: MEMBERS_RULE, message: TIMER_MESSAGE },
+  { code: "type Renamed<T> = { [K in keyof T as K]: T[K] };", ruleId: SYNTAX_RULE, message: MAPPED_MESSAGE },
+];
+
+const memberCase = (code: string, message: string): BanCase => ({ code: block(code), ruleId: MEMBERS_RULE, message });
+const globalCase = (code: string, message: string): BanCase => ({ code: block(code), ruleId: GLOBALS_RULE, message });
+
+// The same bans reached without writing the banned name where a spelling check would look for it.
+const EVASIONS: BanCase[] = [
+  memberCase('const key = "nextTick"; process[key](() => undefined);', TIMER_MESSAGE),
+  memberCase('const { ["nextTick"]: tick } = process; void tick;', TIMER_MESSAGE),
+  memberCase('const { "nextTick": tick } = process; void tick;', TIMER_MESSAGE),
+  memberCase("const { nextTick } = process; void nextTick;", TIMER_MESSAGE),
+  memberCase("const alias = process; alias.nextTick(() => undefined);", TIMER_MESSAGE),
+  memberCase("let tick: unknown; ({ nextTick: tick } = process); void tick;", TIMER_MESSAGE),
+  memberCase('const key = "getBuiltinModule"; void process[key]("node:vm");', LOADER_MESSAGE),
+  memberCase('const { "getBuiltinModule": load } = process; void load;', LOADER_MESSAGE),
+  memberCase("const { getBuiltinModule } = process; void getBuiltinModule;", LOADER_MESSAGE),
+  memberCase("const { mainModule } = process; void mainModule;", LOADER_MESSAGE),
+  memberCase("const { dlopen } = process; void dlopen;", "process.dlopen loads a native addon"),
+  globalCase("const Signal = AbortSignal; void Signal.timeout(5);", "AbortSignal.timeout is a timer"),
+  globalCase("const { timeout } = AbortSignal; void timeout;", "AbortSignal.timeout is a timer"),
+  globalCase('const key = "timeout"; void AbortSignal[key](5);', "AbortSignal.timeout is a timer"),
+];
+
+// The process members that read or write a file by name: fs outside src/store/, past the fs-module bans.
+const FILE_MEMBERS: BanCase[] = [
+  memberCase("process.loadEnvFile();", FILE_MESSAGE),
+  memberCase('process.loadEnvFile(".env");', FILE_MESSAGE),
+  memberCase('process["loadEnvFile"]();', FILE_MESSAGE),
+  memberCase('const key = "loadEnvFile"; process[key]();', FILE_MESSAGE),
+  memberCase("const load = process.loadEnvFile; void load;", FILE_MESSAGE),
+  memberCase("const { loadEnvFile } = process; void loadEnvFile;", FILE_MESSAGE),
+  memberCase('const { "loadEnvFile": load } = process; void load;', FILE_MESSAGE),
+  memberCase("let load: unknown; ({ loadEnvFile: load } = process); void load;", FILE_MESSAGE),
+  memberCase("process.report.writeReport();", FILE_MESSAGE),
+  memberCase('process.report["writeReport"]();', FILE_MESSAGE),
+  memberCase('const key = "writeReport"; process.report[key]();', FILE_MESSAGE),
+  memberCase("const { report } = process; report.writeReport();", FILE_MESSAGE),
+  memberCase("const { writeReport } = process.report; void writeReport;", FILE_MESSAGE),
+  memberCase("const { report: { writeReport } } = process; void writeReport;", FILE_MESSAGE),
+];
+
+// A mapped type's as clause renames keys: the one way left to reach a banned member under a name no ban knows.
+const MAPPED_RENAMES: BanCase[] = [
+  { code: "type Renamed<T> = { [K in keyof T as K]: T[K] };", ruleId: SYNTAX_RULE, message: MAPPED_MESSAGE },
+  { code: 'type Renamed = { [K in "a" as "b"]: number };', ruleId: SYNTAX_RULE, message: MAPPED_MESSAGE },
+  { code: 'type Renamed<T> = { [K in keyof T as Exclude<K, "x">]: T[K] };', ruleId: SYNTAX_RULE, message: MAPPED_MESSAGE },
+  { code: "type Renamed<T> = { [K in keyof T as `x${string & K}`]: T[K] };", ruleId: SYNTAX_RULE, message: MAPPED_MESSAGE },
+  { code: "type Renamed<T> = { -readonly [K in keyof T as K]-?: T[K] };", ruleId: SYNTAX_RULE, message: MAPPED_MESSAGE },
+  { code: "export type Nested<T> = { outer: { [K in keyof T as K]: T[K] } };", ruleId: SYNTAX_RULE, message: MAPPED_MESSAGE },
+  { code: "const takes = <T>(value: { [K in keyof T as K]: T[K] }): void => void value; void takes;", ruleId: SYNTAX_RULE, message: MAPPED_MESSAGE },
+  {
+    code: 'type Run = { [K in keyof ExtensionContext as K extends "compact" ? "run" : K]: ExtensionContext[K] }; declare const renamed: Run; void renamed.run;',
+    ruleId: SYNTAX_RULE,
+    message: MAPPED_MESSAGE,
+  },
+];
+
+const SAME_NAMES_ELSEWHERE = [
+  "const holder = { nextTick() { return 1; } }; holder.nextTick(); holder[\"nextTick\"](); const { nextTick } = holder; void nextTick;",
+  "class Loader { getBuiltinModule(): number { return 1; } dlopen = 2; } void new Loader().getBuiltinModule();",
+  "void [process.pid, process.env, process.exit];",
+  "const holder = { loadEnvFile() { return 1; }, report: { writeReport() { return 2; } } }; holder.loadEnvFile(); holder.report.writeReport(); const { loadEnvFile } = holder; void loadEnvFile;",
+  "void process.report.compact;",
+];
+
 describe("repo lint rules", () => {
   it("bans every timer and deferral name in src", { timeout: LINT_TIMEOUT_MS }, async () => {
     const messages = await lint(
@@ -96,7 +346,7 @@ describe("repo lint rules", () => {
         "",
       ].join("\n"),
     );
-    expect(ruleIds(messages)).toEqual(Array.from({ length: 5 }, () => "no-restricted-syntax"));
+    expect(ruleIds(messages)).toEqual([SYNTAX_RULE, SYNTAX_RULE, SYNTAX_RULE, SYNTAX_RULE, MEMBERS_RULE]);
     expect(messages.map((message) => message.line)).toEqual([2, 3, 4, 5, 6]);
     for (const message of messages) expect(message.message).toContain("src/pi/idle-compact.ts");
   });
@@ -106,9 +356,9 @@ describe("repo lint rules", () => {
       ["no-restricted-imports", 'import { setTimeout as sleep } from "node:timers/promises";\nexport const wait = sleep;\n'],
       ["no-restricted-imports", 'import { setTimeout as sleep } from "timers";\nexport const wait = sleep;\n'],
       ["no-restricted-syntax", 'export const timers = await import("node:timers");\n'],
-      ["no-restricted-syntax", "export const signal = AbortSignal.timeout(5);\n"],
-      ["no-restricted-syntax", 'export const load = process.getBuiltinModule("node:timers");\n'],
-      ["no-restricted-syntax", 'import { createRequire } from "node:module";\nexport const load = createRequire(import.meta.url);\n'],
+      [GLOBALS_RULE, "export const signal = AbortSignal.timeout(5);\n"],
+      [MEMBERS_RULE, 'export const load = process.getBuiltinModule("node:timers");\n'],
+      ["no-restricted-syntax", 'import { createRequire } from "node:module";\nexport const load = createRequire("x");\n'],
     ];
     for (const [expectedRule, code] of snippets) {
       expect(ruleIds(await lint(code)), code).toContain(expectedRule);
@@ -116,7 +366,7 @@ describe("repo lint rules", () => {
   });
 
   it("lets src/pi/idle-compact.ts call setTimeout and nothing else that defers", { timeout: LINT_TIMEOUT_MS }, async () => {
-    const allowed = await lint("export function arm(): void {\n  setTimeout(() => undefined, 1);\n}\n", "src/pi/idle-compact.ts");
+    const allowed = await lint("export function arm(): void {\n  setTimeout(() => undefined, 1);\n}\n", OWNER_FILE);
     expect(ruleIds(allowed)).toEqual([]);
 
     const banned = await lint(
@@ -130,9 +380,9 @@ describe("repo lint rules", () => {
         "}",
         "",
       ].join("\n"),
-      "src/pi/idle-compact.ts",
+      OWNER_FILE,
     );
-    expect(ruleIds(banned)).toEqual(Array.from({ length: 5 }, () => "no-restricted-syntax"));
+    expect(ruleIds(banned)).toEqual([SYNTAX_RULE, SYNTAX_RULE, SYNTAX_RULE, MEMBERS_RULE, GLOBALS_RULE]);
   });
 
   it("bans console in src, with console.error allowed only in src/pi/diagnostic.ts", { timeout: LINT_TIMEOUT_MS }, async () => {
@@ -333,8 +583,8 @@ describe("repo lint rules", () => {
   });
 
   it("bans a module name handed to a call, outside the layer that may import it", { timeout: LINT_TIMEOUT_MS }, async () => {
-    const fsCalls = ['export const m = load("node:fs/promises");\n', "export const m = load(`fs`);\n", 'export const m = import.meta.resolve("node:fs");\n'];
-    const piCalls = ['export const m = load("@earendil-works/pi-ai");\n', 'export const m = import.meta.resolve("@earendil-works/pi-coding-agent");\n'];
+    const fsCalls = ['export const m = load("node:fs/promises");\n', "export const m = load(`fs`);\n"];
+    const piCalls = ['export const m = load("@earendil-works/pi-ai");\n', 'export const m = load("@earendil-works/pi-coding-agent");\n'];
     for (const code of fsCalls) {
       await expectBanned(code, PI_FILE, "no-restricted-syntax", "src/store/");
       await expectBanned(code, CORE_FILE, "no-restricted-syntax", "src/store/");
@@ -353,6 +603,119 @@ describe("repo lint rules", () => {
       await expectBanned("export function arm(): void {\n  setInterval(() => undefined, 1);\n}\n", filePath, "no-restricted-syntax", "src/pi/idle-compact.ts");
       await expectBanned('import { setTimeout as sleep } from "node:timers/promises";\nexport const wait = sleep;\n', filePath, "no-restricted-imports", "src/pi/idle-compact.ts");
       await expectBanned('export const timers = load("node:timers");\n', filePath, "no-restricted-syntax", "src/pi/idle-compact.ts");
+    }
+  });
+
+  it("bans pi's compact member outside the compaction owner, whatever the spelling, because of what it resolves to", { timeout: LINT_TIMEOUT_MS }, async () => {
+    const lines = COMPACTION_REACHED.map(block);
+
+    const outside = await messagesByLine(lines, EXTENSION_FILE, COMPACTION_HEADER);
+    const missed = lines.filter((_line, index) => !outside[index].some((message) => message.ruleId === MEMBERS_RULE && message.message.startsWith(COMPACTION_MESSAGE)));
+    expect(missed, "snippets the compaction ban let through").toEqual([]);
+
+    const inside = await messagesByLine(lines, OWNER_FILE, COMPACTION_HEADER);
+    expect(inside.flat().filter((message) => message.ruleId === MEMBERS_RULE)).toEqual([]);
+  });
+
+  it("keeps the compaction ban in every src file but the owner", { timeout: LINT_TIMEOUT_MS }, async () => {
+    const call: BanCase = { code: "ctx.compact();", ruleId: MEMBERS_RULE, message: COMPACTION_MESSAGE };
+    for (const filePath of LAYER_FILES.filter((name) => name !== OWNER_FILE)) {
+      expect(await banCaseFailures([call], filePath, COMPACTION_HEADER)).toEqual([]);
+    }
+    const [inOwner] = await messagesByLine([call.code], OWNER_FILE, COMPACTION_HEADER);
+    expect(inOwner.filter((message) => message.ruleId === MEMBERS_RULE)).toEqual([]);
+  });
+
+  it("leaves the compact() summarizer, other compact names and type-only mentions of the member alone", { timeout: LINT_TIMEOUT_MS }, async () => {
+    const control = "ctx.compact();";
+    const perLine = await messagesByLine([...COMPACTION_UNTOUCHED, control], EXTENSION_FILE, COMPACTION_HEADER);
+    const flagged = COMPACTION_UNTOUCHED.filter((_line, index) => perLine[index].some((message) => message.ruleId === MEMBERS_RULE));
+    expect(flagged).toEqual([]);
+    expect(perLine[COMPACTION_UNTOUCHED.length].filter((message) => message.ruleId === MEMBERS_RULE)).toHaveLength(1);
+  });
+
+  it("bans a second way to compact outside the compaction owner: a declared compact member, or one a mapped type made", { timeout: LINT_TIMEOUT_MS }, async () => {
+    const lines = COMPACTION_REDECLARED.map(block);
+
+    const outside = await messagesByLine(lines, EXTENSION_FILE, COMPACTION_HEADER);
+    const missed = lines.filter((_line, index) => {
+      const reports = outside[index].filter((message) => message.ruleId === MEMBERS_RULE);
+      return reports.length !== 1 || !reports[0].message.startsWith(REDECLARED_MESSAGE);
+    });
+    expect(missed, "declarations the compaction ban let through").toEqual([]);
+
+    const inside = await messagesByLine(lines, OWNER_FILE, COMPACTION_HEADER);
+    expect(inside.flat().filter((message) => message.ruleId === MEMBERS_RULE)).toEqual([]);
+  });
+
+  it("bans every escape hatch around the bans in every src file, each with its own message", { timeout: LINT_TIMEOUT_MS }, async () => {
+    for (const filePath of LAYER_FILES) {
+      expect(await banCaseFailures(HATCHES, filePath, HATCH_HEADER), filePath).toEqual([]);
+    }
+
+    const [loader] = await messagesByLine(["void createRequire(\"x\");"], PROBE_FILE, HATCH_HEADER);
+    expect(loader.find((message) => message.ruleId === SYNTAX_RULE)?.message).not.toMatch(/timer/i);
+  });
+
+  it("bans the process members that read or write a file outside src/store/, in every spelling, and lets src/store/ use them", { timeout: LINT_TIMEOUT_MS }, async () => {
+    for (const filePath of LAYER_FILES.filter((name) => name !== STORE_FILE)) {
+      expect(await banCaseFailures(FILE_MEMBERS, filePath, HATCH_HEADER), filePath).toEqual([]);
+    }
+    const inStore = await messagesByLine(FILE_MEMBERS.map((banCase) => banCase.code), STORE_FILE, HATCH_HEADER);
+    expect(inStore.flat().filter((message) => message.ruleId === MEMBERS_RULE)).toEqual([]);
+  });
+
+  it("bans a mapped type that renames its keys in every src file, so a banned member cannot come back under another name", { timeout: LINT_TIMEOUT_MS }, async () => {
+    for (const filePath of LAYER_FILES) {
+      expect(await banCaseFailures(MAPPED_RENAMES, filePath, COMPACTION_HEADER), filePath).toEqual([]);
+    }
+  });
+
+  it("lets a local name shadow a hatch, and leaves type uses, namespaces and the rest of process alone", { timeout: LINT_TIMEOUT_MS }, async () => {
+    const clear = [
+      "export const sum = (require: number, module: number, Reflect: number, global: number, Function: number): number => require + module + Reflect + global + Function;",
+      "export type Everything = typeof globalThis;",
+      "export type Callback = Function;",
+      "export const aborted = (signal: AbortSignal): boolean => signal.aborted;",
+      "export const controller = new AbortController();",
+      "declare namespace Local { const a: 1 }",
+      "declare module Other { const a: 1 }",
+      "export const own = { global: 1, eval: 2, Reflect: 3, nextTick: 4, dlopen: 5 };",
+      "export const pid = process.pid;",
+      "export type Same<T> = { [K in keyof T]: T[K] };",
+      "export type Fixed = { -readonly [K in \"a\" | \"b\"]-?: number };",
+    ];
+    for (const filePath of LAYER_FILES) {
+      const perLine = await messagesByLine(clear, filePath, HATCH_HEADER);
+      const flagged = clear.filter((_line, index) => perLine[index].some((message) => message.ruleId !== null && BAN_RULES.has(message.ruleId) && message.ruleId !== LAYER_RULE));
+      expect(flagged, filePath).toEqual([]);
+    }
+  });
+
+  it("judges a banned member by what it resolves to: aliases, computed keys and destructuring of the same bans are refused, the same name elsewhere is not", { timeout: LINT_TIMEOUT_MS }, async () => {
+    expect(await banCaseFailures(EVASIONS, EXTENSION_FILE)).toEqual([]);
+
+    const perLine = await messagesByLine(SAME_NAMES_ELSEWHERE.map(block), EXTENSION_FILE);
+    expect(perLine.flat().filter((message) => message.ruleId === MEMBERS_RULE || message.ruleId === GLOBALS_RULE)).toEqual([]);
+  });
+
+  it("refuses a member ban that gives no message, and a lint run without type information", async () => {
+    const withoutMessage = { bans: [{ name: "x", declaredUnder: "/node_modules/x/" }] };
+    await expect(lintWithRule("banned-members", [withoutMessage], "export const a = 1;\n")).rejects.toThrow(/message/);
+    const untyped = { bans: [{ name: "x", declaredUnder: "/node_modules/x/", message: "no" }] };
+    await expect(lintWithRule("banned-members", [untyped], "export const a = 1;\n")).rejects.toThrow(/type information/);
+  });
+
+  it("walks a tree without following links, so a symlink loop is listed once and the walk ends", () => {
+    const directory = mkdtempSync(join(tmpdir(), "psc-walk-"));
+    try {
+      mkdirSync(join(directory, "core"));
+      writeFileSync(join(directory, "core", "config.ts"), "");
+      symlinkSync("..", join(directory, "core", "loop"));
+      symlinkSync("core/config.ts", join(directory, "alias.ts"));
+      expect(listTree(directory).sort()).toEqual(["alias.ts", "core", "core/config.ts", "core/loop"]);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
     }
   });
 
@@ -387,7 +750,7 @@ describe("repo lint rules", () => {
   });
 
   it("accepts every import the real src files have", { timeout: LINT_TIMEOUT_MS }, async () => {
-    const files = readdirSync(resolve(root, "src"), { recursive: true, encoding: "utf8" }).filter((name) => name.endsWith(".ts"));
+    const files = listTree(resolve(root, "src")).filter((name) => name.endsWith(".ts"));
     expect(files.length).toBeGreaterThan(0);
     for (const name of files) {
       await expectClear(readFileSync(resolve(root, "src", name), "utf8"), `src/${name}`);
@@ -399,7 +762,7 @@ describe("repo lint rules", () => {
       !(await lintWithRule("layer-imports", [], 'import "./x.ts";\n', filePath)).some((message) => message.messageId === "unplaced");
 
     const srcDirectory = resolve(root, "src");
-    const names = readdirSync(srcDirectory, { recursive: true, encoding: "utf8" }).map((name) => name.split(sep).join("/"));
+    const names = listTree(srcDirectory);
     expect(names.length).toBeGreaterThan(0);
 
     const violations: string[] = [];
@@ -575,7 +938,7 @@ const allowedEntry = (overrides: Partial<AllowlistEntry> = {}): AllowlistEntry =
 });
 
 async function lintWithRule(
-  rule: "no-unlisted-comments" | "no-stacked-doc-blocks" | "layer-imports",
+  rule: "no-unlisted-comments" | "no-stacked-doc-blocks" | "layer-imports" | "banned-members",
   options: unknown[],
   code: string,
   filePath = PROBE_FILE,
@@ -586,7 +949,7 @@ async function lintWithRule(
     overrideConfig: [
       {
         files: ["**/*.ts", "**/*.mts", "**/*.mjs"],
-        plugins: { local: { rules: { "layer-imports": layerImports, "no-unlisted-comments": noUnlistedComments, "no-stacked-doc-blocks": noStackedDocBlocks } } },
+        plugins: { local: { rules: { "banned-members": bannedMembers, "layer-imports": layerImports, "no-unlisted-comments": noUnlistedComments, "no-stacked-doc-blocks": noStackedDocBlocks } } },
         rules: { [`local/${rule}`]: ["error", ...options] },
       },
     ],

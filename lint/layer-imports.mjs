@@ -13,7 +13,7 @@ const PACKAGE = new RegExp(`^(?:@${NAME}/)?${NAME}(?:/${NAME})*$`)
 const NODE_BUILTIN = new RegExp(`^node:${NAME}(?:/${NAME})*$`)
 const ENTRY_FILE = 'src/index.ts'
 const ENTRY_SPELLING = /^src\/index(?:\.js)?$/
-const LAYER_DIRECTORY = /^src\/(core|store|pi)\/[^/]+$/
+const LAYER_DIRECTORY = new RegExp(`^src/(${Object.keys(LAYERS).filter(name => name !== 'root').join('|')})/[^/]+$`)
 
 const layerOf = file => file === ENTRY_FILE ? 'root' : LAYER_DIRECTORY.exec(file)?.[1] ?? null
 

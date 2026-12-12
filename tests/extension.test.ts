@@ -1072,6 +1072,30 @@ describe("idle compaction after the prompt cache goes cold", () => {
     }
   });
 
+  it("labels only the compaction the timer started: once pi reports it done, the next one is an ordinary compaction", async () => {
+    const fx = await idleFixture();
+    await writeUserConfig(fx.agentDir, { default: { model: "other/summarizer", idleCompact: { afterIdleMinutes: 5, minContextTokens: 1 } } });
+    await fx.endRun();
+    vi.advanceTimersByTime(5 * 60_000);
+    expect(fx.compact).toHaveBeenCalledTimes(1);
+    (fx.compact.mock.calls[0]![0] as { onComplete: () => void }).onComplete();
+
+    fx.streams.push(assistantResponse("later summary"));
+    await fx.beforeCompact(event(), fx.context);
+    expect(fx.ui.setStatus).toHaveBeenCalledWith("pi-controlled-compactor", "Manual compact (summarizer)");
+    expect(fx.ui.setStatus).not.toHaveBeenCalledWith("pi-controlled-compactor", expect.stringContaining("Idle compact"));
+  });
+
+  it("schedules nothing and says nothing when the configuration cannot be read at the end of a run", async () => {
+    const fx = await idleFixture();
+    await mkdir(fx.agentDir, { recursive: true });
+    await writeFile(join(fx.agentDir, "pi-controlled-compactor.json"), "{invalid", "utf8");
+    await fx.endRun();
+    vi.advanceTimersByTime(24 * 60 * 60_000);
+    expect(fx.compact).not.toHaveBeenCalled();
+    expect(fx.ui.notify).not.toHaveBeenCalled();
+  });
+
   it("follows the session's /compact-profile choice: a named profile or native", async () => {
     for (const [profile, expected] of [[undefined, 1], ["quiet", 0], ["native", 0]] as const) {
       const fx = await idleFixture();

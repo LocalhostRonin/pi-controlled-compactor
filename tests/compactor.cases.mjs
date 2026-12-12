@@ -1,0 +1,497 @@
+/**
+ * The compactor as a user meets it through pi's hook and the two slash commands: what it cancels, what it passes back
+ * to pi, what it tells the user and what it writes to the user's configuration. The context, the pi extension API and
+ * the summary adapter are fakes; the configuration files are real files in a temporary directory.
+ */
+
+import test, { mock } from "node:test";
+import assert from "node:assert/strict";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { SESSION_PROFILE_ENTRY } from "../src/core/config.ts";
+import { COMPACT_STATUS_KEY } from "../src/core/status-labels.ts";
+import { CompactInputBudgetError } from "../src/core/summary.ts";
+import registerWithPiAgentDir, { registerControlledCompactor } from "../src/pi/extension.ts";
+import { CONFIG_FILE_NAME } from "../src/store/config-files.ts";
+import { assistantResponse, compactEvent, fakeModel } from "./compaction-fakes.mjs";
+
+const CANCELLED = "Configured compaction could not produce a summary; compaction was canceled instead of silently using Pi's native summarizer. Set failurePolicy to native to opt in to that fallback.";
+const OVER_BUDGET = "Configured compaction input exceeds the selected summarizer's context budget; no summary was stored.";
+const NATIVE_FALLBACK = "Configured compaction could not produce a summary; using Pi's native summarizer because failurePolicy is native.";
+const INVALID_PREFIX = "Compaction profile configuration is invalid: ";
+const WAY_OUT = "Compaction was canceled. Fix the configuration, or run /compact-profile native to use Pi's native compaction in this session.";
+const IDLE_USAGE = "Usage: /compact-idle [on [minutes]|off|status]";
+const CHAT = "chat/chat-model";
+const DEFAULT_IDLE = "on, after 60 min idle, at least 50000 context tokens";
+const ONE_IDLE_PERIOD = 60_000;
+
+const sessionEntry = (profile) => ({ type: "custom", customType: SESSION_PROFILE_ENTRY, data: { version: 1, profile } });
+
+function fakePi() {
+  const handlers = new Map();
+  const commands = new Map();
+  const entries = [];
+  const api = {
+    on: (name, handler) => { handlers.set(name, handler); return () => undefined; },
+    registerCommand: (name, command) => { commands.set(name, command); },
+    appendEntry: (customType, data) => { entries.push({ customType, data }); },
+  };
+  return { api, handlers, commands, entries };
+}
+
+async function fixture(t, { mode = "tui", projectTrusted = true } = {}) {
+  const root = await mkdtemp(join(tmpdir(), "psc-compactor-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cwd = join(root, "project");
+  const agentDir = join(root, "agent");
+  await mkdir(cwd, { recursive: true });
+  const chat = fakeModel("chat", "chat-model");
+  const alternate = fakeModel("other", "summarizer");
+  const models = new Map([[CHAT, chat], ["other/summarizer", alternate]]);
+  const notified = [];
+  const statuses = [];
+  const branch = [];
+  const adapterRequests = [];
+  const adapter = {
+    behavior: async (request) => ({
+      summary: "adapter summary",
+      firstKeptEntryId: request.event.preparation.firstKeptEntryId,
+      tokensBefore: request.event.preparation.tokensBefore,
+      details: {},
+    }),
+    summarize(request) {
+      adapterRequests.push(request);
+      return this.behavior(request);
+    },
+  };
+  const context = {
+    cwd,
+    mode,
+    hasUI: mode === "tui" || mode === "rpc",
+    thinkingLevel: "off",
+    model: chat,
+    ui: {
+      notify: (message, level) => { notified.push([message, level]); },
+      setStatus: (key, text) => { statuses.push([key, text]); },
+    },
+    modelRegistry: {
+      find: (provider, id) => models.get(`${provider}/${id}`),
+      complete: async () => assistantResponse("registry completion"),
+      streamSimple: () => ({ result: async () => assistantResponse("registry stream") }),
+    },
+    sessionManager: { getBranch: () => branch },
+    isIdle: () => true,
+    hasPendingMessages: () => false,
+    getContextUsage: () => ({ tokens: 300_000, contextWindow: 872_000, percent: null }),
+    isProjectTrusted: () => projectTrusted,
+    compact: mock.fn(),
+  };
+  const pi = fakePi();
+  registerControlledCompactor(pi.api, adapter, { agentDir });
+  const compactWith = (overrides = {}) => pi.handlers.get("session_before_compact")(compactEvent(overrides), context);
+  const run = (command, args) => pi.commands.get(command).handler(args, context);
+  return { root, cwd, agentDir, chat, alternate, context, notified, statuses, branch, adapter, adapterRequests, pi, compactWith, run };
+}
+
+const userFile = (fx) => join(fx.agentDir, CONFIG_FILE_NAME);
+const projectFile = (fx) => join(fx.cwd, ".pi", CONFIG_FILE_NAME);
+
+async function writeUser(fx, config) {
+  await mkdir(fx.agentDir, { recursive: true });
+  await writeFile(userFile(fx), typeof config === "string" ? config : JSON.stringify(config), "utf8");
+}
+
+async function writeProject(fx, config) {
+  await mkdir(join(fx.cwd, ".pi"), { recursive: true });
+  await writeFile(join(fx.cwd, ".pi", "settings.json"), "{}", "utf8");
+  await writeFile(projectFile(fx), JSON.stringify(config), "utf8");
+}
+
+const abortedSignal = () => {
+  const controller = new AbortController();
+  controller.abort();
+  return controller.signal;
+};
+
+test("a configuration that cannot be read cancels compaction and tells the user why and how to get out", async (t) => {
+  const fx = await fixture(t);
+  await writeUser(fx, "{invalid");
+  assert.deepEqual(await fx.compactWith(), { cancel: true });
+  assert.deepEqual(fx.notified, [[`${INVALID_PREFIX}${userFile(fx)} is not valid JSON (line 1, column 2). ${WAY_OUT}`, "error"]]);
+  assert.equal(fx.adapterRequests.length, 0);
+  assert.deepEqual(fx.statuses, [], "no summarizer ran, so no running status was ever shown");
+});
+
+test("an unreadable configuration file is reported by what the system said, and a bad layer of a readable one by its path", async (t) => {
+  const directory = await fixture(t);
+  await mkdir(userFile(directory), { recursive: true });
+  assert.deepEqual(await directory.compactWith(), { cancel: true });
+  assert.match(directory.notified[0][0], /^Compaction profile configuration is invalid: EISDIR: illegal operation on a directory, read\. Compaction was canceled\./);
+
+  const shape = await fixture(t);
+  await writeProject(shape, { default: { failurePolicy: "retry" } });
+  assert.deepEqual(await shape.compactWith(), { cancel: true });
+  assert.equal(shape.notified[0][0], `${INVALID_PREFIX}${projectFile(shape)}.default.failurePolicy must be "fail" or "native". ${WAY_OUT}`);
+});
+
+test("the reason is trimmed and loses a closing period, and an error with no words is called unknown", async (t) => {
+  const reasonFor = async (thrown) => {
+    const fx = await fixture(t);
+    fx.context.sessionManager.getBranch = () => { throw thrown; };
+    assert.deepEqual(await fx.compactWith(), { cancel: true });
+    return fx.notified[0][0];
+  };
+  assert.equal(await reasonFor(new Error("  Disk is full.  ")), `${INVALID_PREFIX}Disk is full. ${WAY_OUT}`);
+  assert.equal(await reasonFor(new Error("   ")), `${INVALID_PREFIX}unknown configuration error. ${WAY_OUT}`);
+  assert.equal(await reasonFor("not an error object"), `${INVALID_PREFIX}unknown configuration error. ${WAY_OUT}`);
+});
+
+test("a compaction the user already cancelled is not blamed on the configuration", async (t) => {
+  const fx = await fixture(t);
+  await writeUser(fx, "{invalid");
+  assert.deepEqual(await fx.compactWith({ signal: abortedSignal() }), { cancel: true });
+  assert.deepEqual(fx.notified, []);
+});
+
+test("a session set to native passes compaction to pi even when the configuration is broken", async (t) => {
+  const fx = await fixture(t);
+  await writeUser(fx, "{invalid");
+  fx.branch.push(sessionEntry("native"));
+  assert.equal(await fx.compactWith(), undefined);
+  assert.deepEqual(fx.notified, []);
+  assert.equal(fx.adapterRequests.length, 0);
+});
+
+test("a profile that only sets thinking, or says native, leaves compaction to pi", async (t) => {
+  const fx = await fixture(t);
+  await writeUser(fx, { default: { thinkingLevel: "high", failurePolicy: "native" } });
+  assert.equal(await fx.compactWith(), undefined);
+  await writeUser(fx, { default: { model: "other/summarizer", mode: "native" } });
+  assert.equal(await fx.compactWith(), undefined);
+  assert.equal(fx.adapterRequests.length, 0);
+  assert.deepEqual(fx.statuses, []);
+});
+
+test("a configured model that is not available cancels compaction, and the running status only says a summarizer was meant", async (t) => {
+  const fx = await fixture(t);
+  await writeUser(fx, { default: { model: "ghost/missing" } });
+  assert.deepEqual(await fx.compactWith(), { cancel: true });
+  assert.deepEqual(fx.notified, [[CANCELLED, "error"]]);
+  assert.deepEqual(fx.statuses, [[COMPACT_STATUS_KEY, "Manual compact (configured summarizer)"]]);
+  assert.equal(fx.adapterRequests.length, 0);
+  await fx.pi.handlers.get("session_compact_failed")({ type: "session_compact_failed" }, fx.context);
+  assert.deepEqual(fx.statuses.at(-1), [COMPACT_STATUS_KEY, undefined], "pi's failure notice clears the status");
+});
+
+test("with failurePolicy native a failed configured compaction hands over to pi with a warning, and never when cancelled", async (t) => {
+  const fx = await fixture(t);
+  await writeUser(fx, { default: { model: "ghost/missing", failurePolicy: "native" } });
+  assert.equal(await fx.compactWith(), undefined);
+  assert.deepEqual(fx.notified, [[NATIVE_FALLBACK, "warning"]]);
+  assert.deepEqual(await fx.compactWith({ signal: abortedSignal() }), { cancel: true });
+  assert.equal(fx.notified.length, 1, "a cancelled compaction says nothing more");
+});
+
+test("a replacement prompt with no model and no chat model to fall back on cancels compaction before the adapter", async (t) => {
+  const fx = await fixture(t);
+  await writeUser(fx, { default: { prompt: "summarize {{conversation}}" } });
+  fx.context.model = undefined;
+  assert.deepEqual(await fx.compactWith(), { cancel: true });
+  assert.deepEqual(fx.notified, [[CANCELLED, "error"]]);
+  assert.deepEqual(fx.statuses, [[COMPACT_STATUS_KEY, "Manual compact (configured summarizer)"]]);
+  assert.equal(fx.adapterRequests.length, 0);
+});
+
+test("a replacement prompt reaches the adapter with the chosen model, and the status names it by why compaction runs", async (t) => {
+  const fx = await fixture(t);
+  const profile = { model: "other/summarizer", prompt: "summarize {{conversation}}", thinkingLevel: "low" };
+  await writeUser(fx, { default: profile });
+  const event = compactEvent({ reason: "threshold" });
+  const result = await fx.pi.handlers.get("session_before_compact")(event, fx.context);
+  assert.deepEqual(result, {
+    compaction: { summary: "adapter summary", firstKeptEntryId: "keep-1", tokensBefore: 128, details: {} },
+  });
+  assert.deepEqual(fx.statuses, [[COMPACT_STATUS_KEY, "Auto compact (summarizer)"]]);
+  assert.equal(fx.adapterRequests.length, 1);
+  const [request] = fx.adapterRequests;
+  assert.equal(request.event, event);
+  assert.equal(request.model, fx.alternate);
+  assert.deepEqual(request.profile, profile);
+  assert.deepEqual(Object.keys(request.session).sort(), ["complete", "streamSimple", "thinkingLevel"]);
+  await fx.pi.handlers.get("session_compact")({ type: "session_compact" }, fx.context);
+  assert.deepEqual(fx.statuses.at(-1), [COMPACT_STATUS_KEY, undefined], "pi saving the result clears the status");
+
+  await fx.compactWith({ reason: "overflow" });
+  await fx.compactWith({ reason: "manual" });
+  assert.deepEqual(fx.statuses.map(([, text]) => text), ["Auto compact (summarizer)", undefined, "Auto compact (summarizer)", "Manual compact (summarizer)"]);
+});
+
+test("a replacement prompt without a model of its own runs on the chat model and the status names that model", async (t) => {
+  const fx = await fixture(t);
+  await writeUser(fx, { default: { prompt: "summarize {{conversation}}" } });
+  await fx.compactWith();
+  assert.equal(fx.adapterRequests[0].model, fx.chat);
+  assert.deepEqual(fx.statuses, [[COMPACT_STATUS_KEY, "Manual compact (chat-model)"]]);
+});
+
+test("a result that is empty or moves pi's boundary is refused, and one that keeps it is passed on", async (t) => {
+  const fx = await fixture(t);
+  await writeUser(fx, { default: { prompt: "summarize {{conversation}}" } });
+  const base = { summary: "ok", firstKeptEntryId: "keep-1", tokensBefore: 128 };
+  const outcomes = [];
+  for (const changed of [{ summary: " \n " }, { firstKeptEntryId: "keep-2" }, { tokensBefore: 129 }, {}]) {
+    fx.adapter.behavior = async () => ({ ...base, ...changed });
+    outcomes.push(await fx.compactWith());
+  }
+  assert.deepEqual(outcomes, [{ cancel: true }, { cancel: true }, { cancel: true }, { compaction: base }]);
+  assert.deepEqual(fx.notified, [[CANCELLED, "error"], [CANCELLED, "error"], [CANCELLED, "error"]]);
+});
+
+test("an adapter that throws cancels with a message that fits the failure, and says nothing once compaction is cancelled", async (t) => {
+  const fx = await fixture(t);
+  await writeUser(fx, { default: { prompt: "summarize {{conversation}}" } });
+  fx.adapter.behavior = async () => { throw new CompactInputBudgetError("Compact replacement request is 9 characters; model input budget is 1"); };
+  assert.deepEqual(await fx.compactWith(), { cancel: true });
+  fx.adapter.behavior = async () => { throw new Error("provider exploded: secret-token"); };
+  assert.deepEqual(await fx.compactWith(), { cancel: true });
+  assert.deepEqual(fx.notified, [[OVER_BUDGET, "error"], [CANCELLED, "error"]]);
+  assert.equal(fx.notified.some(([message]) => message.includes("secret-token")), false, "provider detail never reaches the user");
+  assert.deepEqual(await fx.compactWith({ signal: abortedSignal() }), { cancel: true });
+  assert.equal(fx.notified.length, 2);
+
+  await writeUser(fx, { default: { prompt: "summarize {{conversation}}", failurePolicy: "native" } });
+  assert.equal(await fx.compactWith(), undefined);
+  assert.deepEqual(fx.notified.at(-1), [NATIVE_FALLBACK, "warning"]);
+});
+
+test("without a UI a refusal goes to stderr instead, and the TUI status is never touched", async (t) => {
+  const stderr = mock.method(console, "error", () => undefined);
+  t.after(() => stderr.mock.restore());
+  const fx = await fixture(t, { mode: "print" });
+  await writeUser(fx, { default: { model: "ghost/missing" } });
+  assert.deepEqual(await fx.compactWith(), { cancel: true });
+  assert.deepEqual(stderr.mock.calls.map((call) => call.arguments), [[`[pi-controlled-compactor] ${CANCELLED}`]]);
+  assert.deepEqual(fx.notified, []);
+  assert.deepEqual(fx.statuses, []);
+});
+
+test("a status line that cannot be drawn does not stop a compaction", async (t) => {
+  const fx = await fixture(t);
+  await writeUser(fx, { default: { prompt: "summarize {{conversation}}" } });
+  fx.context.ui.setStatus = () => { throw new Error("terminal gone"); };
+  assert.equal((await fx.compactWith()).compaction.summary, "adapter summary");
+  await fx.pi.handlers.get("session_compact")({ type: "session_compact" }, fx.context);
+});
+
+test("the status of a compaction the idle timer started is labelled idle, and only that one", async (t) => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  t.after(() => mock.timers.reset());
+  const fx = await fixture(t);
+  await writeUser(fx, { default: { prompt: "summarize {{conversation}}", idleCompact: { afterIdleMinutes: 1, minContextTokens: 1 } } });
+  await fx.pi.handlers.get("agent_end")({ type: "agent_end" }, fx.context);
+  mock.timers.tick(ONE_IDLE_PERIOD);
+  assert.equal(fx.context.compact.mock.callCount(), 1);
+  assert.deepEqual(fx.notified, [["Idle for 1 min; the prompt cache is likely cold. Compacting 300000 context tokens before the next turn.", "info"]]);
+  await fx.compactWith();
+  await fx.compactWith();
+  assert.deepEqual(fx.statuses.map(([, text]) => text), ["Idle compact (chat-model)", "Manual compact (chat-model)"]);
+});
+
+test("no idle compaction is scheduled when the configuration cannot be read or the session is native", async (t) => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  t.after(() => mock.timers.reset());
+  const broken = await fixture(t);
+  await writeUser(broken, "{invalid");
+  await broken.pi.handlers.get("agent_end")({ type: "agent_end" }, broken.context);
+  mock.timers.tick(ONE_IDLE_PERIOD * 100);
+  assert.equal(broken.context.compact.mock.callCount(), 0);
+  assert.deepEqual(broken.notified, []);
+
+  const native = await fixture(t);
+  await writeUser(native, { default: { idleCompact: { afterIdleMinutes: 1, minContextTokens: 1 } } });
+  native.branch.push(sessionEntry("native"));
+  await native.pi.handlers.get("agent_end")({ type: "agent_end" }, native.context);
+  mock.timers.tick(ONE_IDLE_PERIOD * 100);
+  assert.equal(native.context.compact.mock.callCount(), 0);
+});
+
+test("/compact-profile with nothing to say explains itself, and reset and native write one entry each", async (t) => {
+  const fx = await fixture(t);
+  await fx.run("compact-profile", "  ");
+  await fx.run("compact-profile", "reset");
+  await fx.run("compact-profile", " native ");
+  assert.deepEqual(fx.notified, [
+    ["Usage: /compact-profile <native|profile-name|reset>", "info"],
+    ["Compaction profile override cleared; inherited settings apply.", "info"],
+    ["This session's compaction now uses Pi's native behavior.", "info"],
+  ]);
+  assert.deepEqual(fx.pi.entries, [
+    { customType: SESSION_PROFILE_ENTRY, data: { version: 1, profile: null } },
+    { customType: SESSION_PROFILE_ENTRY, data: { version: 1, profile: "native" } },
+  ]);
+});
+
+test("/compact-profile only accepts a name that a configured profile has, from the project or the user file", async (t) => {
+  const fx = await fixture(t);
+  await writeProject(fx, { profiles: { fast: { model: "other/summarizer" } } });
+  await writeUser(fx, { profiles: { slow: { prompt: "summarize {{conversation}}" } } });
+  await fx.run("compact-profile", "fast");
+  await fx.run("compact-profile", "slow");
+  await fx.run("compact-profile", "gone");
+  await fx.run("compact-profile", "has space");
+  await fx.run("compact-profile", "-leading");
+  assert.deepEqual(fx.notified, [
+    ["Compaction profile set for this session: fast", "info"],
+    ["Compaction profile set for this session: slow", "info"],
+    ['Could not set compaction profile: Unknown compaction profile "gone"', "error"],
+    ["Profile names may contain letters, digits, dot, underscore, and hyphen.", "error"],
+    ["Profile names may contain letters, digits, dot, underscore, and hyphen.", "error"],
+  ]);
+  assert.deepEqual(fx.pi.entries.map((entry) => entry.data), [{ version: 1, profile: "fast" }, { version: 1, profile: "slow" }]);
+});
+
+test("/compact-profile does not use a project's profile when the project is not trusted, and reports a broken file", async (t) => {
+  const untrusted = await fixture(t, { projectTrusted: false });
+  await writeProject(untrusted, { profiles: { fast: { model: "other/summarizer" } } });
+  await untrusted.run("compact-profile", "fast");
+  assert.deepEqual(untrusted.notified, [["Could not set compaction profile: Unknown compaction profile \"fast\"", "error"]]);
+
+  const broken = await fixture(t);
+  await writeUser(broken, "{invalid");
+  await broken.run("compact-profile", "fast");
+  assert.deepEqual(broken.notified, [[`Could not set compaction profile: ${userFile(broken)} is not valid JSON (line 1, column 2)`, "error"]]);
+  assert.deepEqual(broken.pi.entries, []);
+});
+
+test("/compact-idle status says what is on for all chats and for this session, and which layer decided", async (t) => {
+  const fx = await fixture(t);
+  await fx.run("compact-idle", "");
+  assert.deepEqual(fx.notified.at(-1), ["Idle compaction for all chats: off.\nThis session (chat/chat-model): off.", "info"]);
+
+  await writeUser(fx, {
+    default: { idleCompact: { afterIdleMinutes: 20 } },
+    profiles: { quick: { idleCompact: { afterIdleMinutes: 2, minContextTokens: 7 } } },
+  });
+  await fx.run("compact-idle", "status");
+  assert.deepEqual(fx.notified.at(-1), [
+    "Idle compaction for all chats: on, after 20 min idle, at least 50000 context tokens.\nThis session (chat/chat-model): on, after 20 min idle, at least 50000 context tokens.",
+    "info",
+  ]);
+
+  fx.branch.push(sessionEntry("quick"));
+  await fx.run("compact-idle", "status");
+  assert.equal(fx.notified.at(-1)[0].split("\n")[1], "This session (chat/chat-model): on, after 2 min idle, at least 7 context tokens, set by session profile quick.");
+
+  fx.branch.push(sessionEntry("native"));
+  await fx.run("compact-idle", "status");
+  assert.equal(fx.notified.at(-1)[0].split("\n")[1], "This session (chat/chat-model): off, set by session profile native.");
+
+  fx.branch.length = 0;
+  await writeProject(fx, { models: { [CHAT]: { idleCompact: false } } });
+  await fx.run("compact-idle", "status");
+  assert.equal(fx.notified.at(-1)[0].split("\n")[1], "This session (chat/chat-model): off, set by project models.chat/chat-model.");
+
+  fx.context.model = undefined;
+  await fx.run("compact-idle", "status");
+  assert.equal(fx.notified.at(-1)[0].split("\n")[1], "This session (no model): on, after 20 min idle, at least 50000 context tokens.");
+});
+
+test("/compact-idle on and off write only the global default, create the file private, and say it applies next turn", async (t) => {
+  const fx = await fixture(t);
+  await fx.run("compact-idle", "on 5");
+  assert.deepEqual(JSON.parse(await readFile(userFile(fx), "utf8")), { default: { idleCompact: { enabled: true, afterIdleMinutes: 5 } } });
+  assert.equal(await readFile(userFile(fx), "utf8"), `${JSON.stringify({ default: { idleCompact: { enabled: true, afterIdleMinutes: 5 } } }, null, 2)}\n`);
+  assert.equal((await stat(userFile(fx))).mode & 0o777, 0o600);
+  assert.deepEqual(await readdir(fx.agentDir), [CONFIG_FILE_NAME], "no temporary file is left behind");
+  assert.deepEqual(fx.notified.at(-1), [
+    "Idle compaction for all chats: on, after 5 min idle, at least 50000 context tokens.\nThis session (chat/chat-model): on, after 5 min idle, at least 50000 context tokens.\nIt applies from the end of the next turn.",
+    "info",
+  ]);
+
+  await fx.run("compact-idle", "off");
+  assert.deepEqual(JSON.parse(await readFile(userFile(fx), "utf8")), { default: { idleCompact: { enabled: false, afterIdleMinutes: 5 } } });
+  assert.equal(fx.notified.at(-1)[0], "Idle compaction for all chats: off.\nThis session (chat/chat-model): off.\nIt applies from the end of the next turn.");
+
+  await fx.run("compact-idle", "on 1.5");
+  await fx.run("compact-idle", "on");
+  assert.deepEqual(JSON.parse(await readFile(userFile(fx), "utf8")).default.idleCompact, { enabled: true, afterIdleMinutes: 1.5 });
+  assert.match(fx.notified.at(-1)[0], /^Idle compaction for all chats: on, after 1\.5 min idle,/);
+});
+
+test("/compact-idle keeps every other setting and the permissions of a file that already exists", async (t) => {
+  const fx = await fixture(t);
+  const existing = {
+    models: { [CHAT]: { model: "other/summarizer" } },
+    profiles: { fast: { prompt: "summarize {{conversation}}" } },
+    default: { model: "other/summarizer", idleCompact: { minContextTokens: 9 } },
+  };
+  await writeUser(fx, existing);
+  await chmod(userFile(fx), 0o640);
+  await fx.run("compact-idle", "on 7");
+  const written = JSON.parse(await readFile(userFile(fx), "utf8"));
+  assert.deepEqual(written, { ...existing, default: { model: "other/summarizer", idleCompact: { minContextTokens: 9, enabled: true, afterIdleMinutes: 7 } } });
+  assert.equal((await stat(userFile(fx))).mode & 0o777, 0o640);
+
+  const bare = await fixture(t);
+  await writeUser(bare, { default: { model: "other/summarizer" } });
+  await bare.run("compact-idle", "off");
+  assert.deepEqual(JSON.parse(await readFile(userFile(bare), "utf8")), { default: { model: "other/summarizer", idleCompact: { enabled: false } } });
+});
+
+test("/compact-idle refuses a bad argument without touching the file, and names the usage or the bad minutes", async (t) => {
+  const fx = await fixture(t);
+  for (const args of ["on 5 6", "off 5", "status now", "bogus", "ON", "bogus 5"]) await fx.run("compact-idle", args);
+  assert.deepEqual(fx.notified, Array.from({ length: 6 }, () => [IDLE_USAGE, "error"]));
+  fx.notified.length = 0;
+  for (const args of ["on abc", "on 0", "on 0.5", "on 1441", "on -3", "on Infinity"]) await fx.run("compact-idle", args);
+  assert.deepEqual(fx.notified, Array.from({ length: 6 }, () => ["Idle minutes must be a number from 1 to 1440.", "error"]));
+  await assert.rejects(readFile(userFile(fx), "utf8"), { code: "ENOENT" });
+});
+
+test("/compact-idle never overwrites a file it cannot read, and reports it as it would any other failure", async (t) => {
+  const fx = await fixture(t);
+  await writeUser(fx, "{invalid");
+  await fx.run("compact-idle", "on 5");
+  await fx.run("compact-idle", "status");
+  const reason = `${userFile(fx)} is not valid JSON (line 1, column 2)`;
+  assert.deepEqual(fx.notified, [[`Could not change idle compaction: ${reason}`, "error"], [`Could not read idle compaction: ${reason}`, "error"]]);
+  assert.equal(await readFile(userFile(fx), "utf8"), "{invalid");
+  assert.deepEqual(await readdir(fx.agentDir), [CONFIG_FILE_NAME]);
+
+  const invalidSetting = await fixture(t);
+  await writeUser(invalidSetting, { default: { idleCompact: { afterIdleMinutes: 0 } } });
+  await invalidSetting.run("compact-idle", "off");
+  assert.equal(invalidSetting.notified[0][0], `Could not change idle compaction: ${userFile(invalidSetting)}.default.idleCompact.afterIdleMinutes must be a number of minutes from 1 to 1440`);
+  assert.deepEqual(JSON.parse(await readFile(userFile(invalidSetting), "utf8")), { default: { idleCompact: { afterIdleMinutes: 0 } } });
+});
+
+test("/compact-idle completes the three words by their prefix", async (t) => {
+  const fx = await fixture(t);
+  const complete = fx.pi.commands.get("compact-idle").getArgumentCompletions;
+  assert.deepEqual(complete("").map((item) => item.value), ["on", "off", "status"]);
+  assert.deepEqual(complete("o").map((item) => item.value), ["on", "off"]);
+  assert.deepEqual(complete(" st ").map((item) => item.value), ["status"]);
+  assert.deepEqual(complete("x"), []);
+});
+
+test("the extension's entry point reads the configuration from pi's agent directory", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "psc-agent-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  t.after(() => {
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previous;
+  });
+  assert.equal(getAgentDir(), dir, "the variable this test sets is the one pi reads");
+  await writeFile(join(dir, CONFIG_FILE_NAME), JSON.stringify({ default: { idleCompact: { enabled: true } } }), "utf8");
+
+  const fx = await fixture(t);
+  const pi = fakePi();
+  registerWithPiAgentDir(pi.api);
+  assert.deepEqual([...pi.commands.keys()], ["compact-profile", "compact-idle"]);
+  await pi.commands.get("compact-idle").handler("status", fx.context);
+  assert.deepEqual(fx.notified, [[`Idle compaction for all chats: ${DEFAULT_IDLE}.\nThis session (chat/chat-model): ${DEFAULT_IDLE}.`, "info"]]);
+});

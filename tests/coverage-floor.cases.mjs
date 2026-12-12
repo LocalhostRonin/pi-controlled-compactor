@@ -1,6 +1,6 @@
 /**
- * The coverage floor: lcov parsing, the check against the committed floor, raising it, the ratchet that
- * stops it loosening between two commits, the commands that run them, and the committed floor file itself.
+ * The coverage floor module and its commands: lcov parsing, the check against a floor, raising it, and the
+ * ratchet that stops it loosening between two commits. The committed floor is checked by `npm run coverage`.
  */
 
 import test from "node:test";

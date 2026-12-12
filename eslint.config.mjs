@@ -10,7 +10,7 @@ import noUnlistedComments from './lint/no-unlisted-comments.mjs'
 const timerMessage = 'Timers live only in the idle scheduler, src/pi/idle-compact.ts. Do not time or defer your way out of an ordering race: fix the ordering itself (await the thing, or hand it over explicitly).'
 const fsMessage = 'Files are read and written only under src/store/. Pass what you need in as a value or a function.'
 const piMessage = 'Pi (@earendil-works/*) is imported only under src/pi/. Pass what you need in as a value or a function.'
-const dynamicImportMessage = 'Imports are static: import() and typeof import("...") would slip past the layer rules.'
+const dynamicImportMessage = 'Imports are static: import() and typeof import("...") would slip past the layer rules. Write a static import from the layer that may have it.'
 const moduleLoaderMessage = 'Imports are static: loading a module by name (createRequire, process.getBuiltinModule, process.mainModule) would slip past the layer rules. Write a static import from the layer that may have it.'
 const nativeAddonMessage = 'Imports are static: process.dlopen loads a native addon by file name, past the layer rules. Depend on a package and import it statically.'
 const importMetaMessage = 'import.meta reaches files and modules by name (import.meta.resolve, import.meta.url), past the layer rules. Pass the path or module in as a value from the layer that owns it.'
@@ -18,6 +18,7 @@ const ambientMessage = 'An ambient declaration (declare module "...", declare gl
 const mappedTypeRenameMessage = "A mapped type with an as clause renames members, so a banned member could come back under another name, past the member bans. Write the keys out, or keep pi's names."
 const compactionOwner = 'src/pi/idle-compact.ts'
 const compactionMessage = `Only ${compactionOwner} triggers a compaction. Elsewhere, hand it the request (pass its function in as a value) instead of calling pi's compact member.`
+const widenedCompactMessage = "Do not widen pi's compaction trigger: a value that carries pi's compact member must keep that member in the type it is assigned, passed or returned into, or a widened copy reaches the trigger by name. Keep the context's own type, or pass in only the values and functions the receiver needs."
 const redeclaredCompactMessage = `Do not re-declare pi's compaction trigger: a member named compact outside ${compactionOwner} is a second way to compact. Take the owner's function as a parameter and name it for what it does.`
 
 const bannedGlobals = [
@@ -85,18 +86,19 @@ const bannedFs = fsModules.map(name => ({ name, message: fsMessage }))
 
 const piPackage = '/node_modules/@earendil-works/pi-coding-agent/'
 const nodeTypes = '/node_modules/@types/node/'
+const processTypes = `${nodeTypes}process.d.ts`
 
-// The fs-message bans are the process members that read or write a file by name: only src/store/ may reach them.
+// The fs-message bans are the process members that read or write a file by name (process.report writes one at a path its settings name): only src/store/ may reach them.
 const memberBans = ({ fs = true } = {}) => ['error', {
   bans: [
-    { name: 'compact', declaredUnder: piPackage, message: compactionMessage, redeclaredMessage: redeclaredCompactMessage, except: [compactionOwner] },
+    { name: 'compact', declaredUnder: piPackage, message: compactionMessage, redeclaredMessage: redeclaredCompactMessage, widenedMessage: widenedCompactMessage, except: [compactionOwner] },
     { name: 'nextTick', declaredUnder: nodeTypes, message: timerMessage },
     { name: 'getBuiltinModule', declaredUnder: nodeTypes, message: moduleLoaderMessage },
     { name: 'mainModule', declaredUnder: nodeTypes, message: moduleLoaderMessage },
     { name: 'dlopen', declaredUnder: nodeTypes, message: nativeAddonMessage },
     ...fs ? [
       { name: 'loadEnvFile', declaredUnder: nodeTypes, message: fsMessage },
-      { name: 'writeReport', declaredUnder: nodeTypes, message: fsMessage },
+      { name: 'report', declaredUnder: processTypes, message: fsMessage },
     ] : [],
   ],
 }]

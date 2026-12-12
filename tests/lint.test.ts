@@ -134,6 +134,7 @@ function importForms(specifier: string, tag: string): string[] {
 
 const COMPACTION_MESSAGE = "Only src/pi/idle-compact.ts triggers a compaction.";
 const REDECLARED_MESSAGE = "Do not re-declare pi's compaction trigger";
+const WIDENED_MESSAGE = "Do not widen pi's compaction trigger";
 const TIMER_MESSAGE = "Timers live only in the idle scheduler, src/pi/idle-compact.ts.";
 const LOADER_MESSAGE = "Imports are static: loading a module by name";
 const FILE_MESSAGE = "Files are read and written only under src/store/.";
@@ -147,6 +148,7 @@ const COMPACTION_HEADER = [
   'type Trigger = ExtensionContext["compact"];',
   "type ContextKey = keyof ExtensionContext;",
   "declare const ctx: ExtensionContext;",
+  "declare const readonlyCtx: Readonly<ExtensionContext>;",
   "declare const maybe: ExtensionContext | undefined;",
   "declare const command: ExtensionCommandContext;",
   "declare const toolContext: ExtensionToolContext;",
@@ -245,6 +247,76 @@ const COMPACTION_UNTOUCHED = [
   "void ctx.cwd;",
 ];
 
+// The round-1 gate's reproductions: pi's compact reached through an index-signature widening, past the member reads.
+const COMPACTION_INDEX_WIDENINGS = [
+  'const r: Record<string, unknown> = { ...ctx }; const f = r["compact"]; if (typeof f === "function") f.call(ctx);',
+  'const r: Record<string, unknown> = readonlyCtx; const f = r.compact; if (typeof f === "function") f.call(ctx);',
+  'const r: Record<string, unknown> = { ...ctx }; Object.entries(r).forEach(([name, member]) => { if (name === "compact" && typeof member === "function") member.call(ctx); });',
+  'const r: Record<string, unknown> = { ...ctx }; void r["compact"];',
+];
+
+// A value that carries pi's compact member flows into a type that does not: each line is one flow kind or one dropping target.
+const COMPACTION_WIDENED = [
+  "const target: unknown = ctx; void target;",
+  "const target: Record<string, unknown> = readonlyCtx; void target;",
+  "const target: Record<string, unknown> = { ...ctx }; void target;",
+  "let target: unknown; target = ctx; void target;",
+  "const take = (value: unknown): void => void value; take(ctx);",
+  "class Take { constructor(readonly value: unknown) {} } void new Take(ctx);",
+  "const make = (): unknown => ctx; void make;",
+  "function make(): object { return ctx; } void make;",
+  "const make = async (): Promise<unknown> => ctx; void make;",
+  "const make: () => unknown = () => ctx; void make;",
+  "const target: { value: unknown } = { value: ctx }; void target;",
+  "const target: { ctx: unknown } = { ctx }; void target;",
+  "const target: unknown[] = [ctx]; void target;",
+  "const target: [unknown] = [ctx]; void target;",
+  "const target = ctx satisfies unknown; void target;",
+  "const target = ctx as unknown; void target;",
+  "const target: object = ctx; void target;",
+  "const target: {} = ctx; void target;",
+  "const target: { cwd: string } = ctx; void target;",
+  "const target: any = ctx; void target;",
+  "const { cwd }: { cwd: string } = ctx; void cwd;",
+  "const target: unknown = maybe; void target;",
+  "const target: object = sub; void target;",
+  "const target: unknown = maybe ? ctx : undefined; void target;",
+  "const copy = { ...ctx }; const target: Record<string, unknown> = copy; void target;",
+  "const { cwd, ...rest } = ctx; void cwd; const target: Record<string, unknown> = rest; void target;",
+  "const take = <T extends object>(value: T): void => void value; take(ctx);",
+  "function take<T>(value: T): T { return value; } void take(ctx);",
+  "const target: Record<string, unknown> = {}; Object.assign(target, ctx);",
+  "new Set<unknown>().add(ctx);",
+  "const run = function (this: ExtensionContext): void { return; }; run.call(ctx);",
+];
+
+// The same flows into types that keep the member: the type it already has, a subtype, a Pick or Readonly that names it.
+const COMPACTION_KEPT = [
+  "const target: ExtensionContext = ctx; void target;",
+  "const target: ExtensionContext | undefined = ctx; void target;",
+  "const target: ExtensionContext = sub; void target;",
+  "const target: Sub = sub; void target;",
+  'const target: Pick<ExtensionContext, "compact"> = ctx; void target;',
+  "const target: Readonly<ExtensionContext> = ctx; void target;",
+  "const target: Partial<ExtensionContext> = ctx; void target;",
+  "const target: Readonly<ExtensionContext> = readonlyCtx; void target;",
+  'const target: Pick<ExtensionContext, "compact" | "cwd"> = { ...ctx }; void target;',
+  "let target: ExtensionContext | undefined; target = ctx; void target;",
+  "const take = (value: ExtensionContext): void => void value; take(ctx);",
+  "const take = <T extends ExtensionContext>(value: T): T => value; void take(ctx);",
+  "class Take { constructor(readonly value: ExtensionContext) {} } void new Take(ctx);",
+  "const make = (): ExtensionContext => ctx; void make;",
+  "const make = async (): Promise<ExtensionContext> => ctx; void make;",
+  "const target: { value: ExtensionContext } = { value: ctx }; void target;",
+  "const target: ExtensionContext[] = [ctx]; void target;",
+  "const target = ctx satisfies ExtensionContext; void target;",
+  'new Map<string, ExtensionContext>().set("a", ctx);',
+  "const target: ExtensionContext | undefined = maybe ? ctx : undefined; void target;",
+  "const copy = { ...ctx }; void copy;",
+  "const { cwd } = ctx; void cwd;",
+  "void ctx.cwd;",
+];
+
 const block = (code: string): string => `{ ${code} }`;
 
 const HATCH_HEADER = ["export {};"];
@@ -306,9 +378,18 @@ const FILE_MEMBERS: BanCase[] = [
   memberCase("const { report } = process; report.writeReport();", FILE_MESSAGE),
   memberCase("const { writeReport } = process.report; void writeReport;", FILE_MESSAGE),
   memberCase("const { report: { writeReport } } = process; void writeReport;", FILE_MESSAGE),
+  memberCase('process.report.directory = "reports";', FILE_MESSAGE),
+  memberCase('process.report.filename = "out.json";', FILE_MESSAGE),
+  memberCase("process.report.reportOnSignal = true;", FILE_MESSAGE),
+  memberCase("process.report.reportOnFatalError = true;", FILE_MESSAGE),
+  memberCase("process.report.reportOnUncaughtException = true;", FILE_MESSAGE),
+  memberCase("process.kill(process.pid, process.report.signal);", FILE_MESSAGE),
+  memberCase('const key = "directory"; process.report[key] = "reports";', FILE_MESSAGE),
+  memberCase("const { directory } = process.report; void directory;", FILE_MESSAGE),
+  memberCase("const settings = process.report; void settings;", FILE_MESSAGE),
+  memberCase('const { report } = process; report.filename = "out.json";', FILE_MESSAGE),
 ];
 
-// A mapped type's as clause renames keys: the one way left to reach a banned member under a name no ban knows.
 const MAPPED_RENAMES: BanCase[] = [
   { code: "type Renamed<T> = { [K in keyof T as K]: T[K] };", ruleId: SYNTAX_RULE, message: MAPPED_MESSAGE },
   { code: 'type Renamed = { [K in "a" as "b"]: number };', ruleId: SYNTAX_RULE, message: MAPPED_MESSAGE },
@@ -329,7 +410,15 @@ const SAME_NAMES_ELSEWHERE = [
   "class Loader { getBuiltinModule(): number { return 1; } dlopen = 2; } void new Loader().getBuiltinModule();",
   "void [process.pid, process.env, process.exit];",
   "const holder = { loadEnvFile() { return 1; }, report: { writeReport() { return 2; } } }; holder.loadEnvFile(); holder.report.writeReport(); const { loadEnvFile } = holder; void loadEnvFile;",
-  "void process.report.compact;",
+  "void options.compact;",
+  "void tracker.report();",
+];
+
+const SAME_NAMES_HEADER = [
+  'import type { InspectOptions } from "node:util";',
+  'import type { CallTracker } from "node:assert";',
+  "declare const options: InspectOptions;",
+  "declare const tracker: CallTracker;",
 ];
 
 describe("repo lint rules", () => {
@@ -580,6 +669,7 @@ describe("repo lint rules", () => {
     for (const filePath of [CORE_FILE, STORE_FILE, PI_FILE, ROOT_FILE, PROBE_FILE]) {
       for (const code of snippets) await expectBanned(code, filePath, "no-restricted-syntax", "Imports are static");
     }
+    await expectBanned(snippets[0], PROBE_FILE, "no-restricted-syntax", "Write a static import from the layer that may have it.");
   });
 
   it("bans a module name handed to a call, outside the layer that may import it", { timeout: LINT_TIMEOUT_MS }, async () => {
@@ -648,6 +738,52 @@ describe("repo lint rules", () => {
     expect(inside.flat().filter((message) => message.ruleId === MEMBERS_RULE)).toEqual([]);
   });
 
+  it("bans reaching pi's compact member through an index-signature widening, where no key read names it", { timeout: LINT_TIMEOUT_MS }, async () => {
+    const lines = COMPACTION_INDEX_WIDENINGS.map(block);
+
+    const outside = await messagesByLine(lines, EXTENSION_FILE, COMPACTION_HEADER);
+    const missed = lines.filter((_line, index) => !outside[index].some((message) => message.ruleId === MEMBERS_RULE && message.message.startsWith(WIDENED_MESSAGE)));
+    expect(missed, "widenings the compaction ban let through").toEqual([]);
+
+    const inside = await messagesByLine(lines, OWNER_FILE, COMPACTION_HEADER);
+    expect(inside.flat().filter((message) => message.ruleId === MEMBERS_RULE)).toEqual([]);
+  });
+
+  it("bans widening a value that carries pi's compact member into a type that drops it, in every flow", { timeout: LINT_TIMEOUT_MS }, async () => {
+    const lines = COMPACTION_WIDENED.map(block);
+
+    const outside = await messagesByLine(lines, EXTENSION_FILE, COMPACTION_HEADER);
+    const missed = lines.filter((_line, index) => !outside[index].some((message) => message.ruleId === MEMBERS_RULE && message.message.startsWith(WIDENED_MESSAGE)));
+    expect(missed, "flows the compaction ban let through").toEqual([]);
+
+    const inside = await messagesByLine(lines, OWNER_FILE, COMPACTION_HEADER);
+    expect(inside.flat().filter((message) => message.ruleId === MEMBERS_RULE)).toEqual([]);
+  });
+
+  it("lets pi's compact member flow on through types that keep it", { timeout: LINT_TIMEOUT_MS }, async () => {
+    const lines = COMPACTION_KEPT.map(block);
+
+    for (const filePath of [EXTENSION_FILE, OWNER_FILE]) {
+      const perLine = await messagesByLine(lines, filePath, COMPACTION_HEADER);
+      const flagged = lines.filter((_line, index) => perLine[index].some((message) => message.ruleId === MEMBERS_RULE));
+      expect(flagged, filePath).toEqual([]);
+    }
+  });
+
+  it("reports a widening once in every src file but the owner", { timeout: LINT_TIMEOUT_MS }, async () => {
+    const widenings: BanCase[] = [
+      "const target: unknown = ctx; void target;",
+      "const target: Record<string, unknown> = { ...ctx }; void target;",
+      "const target: unknown = maybe!; void target;",
+      "const target: { ctx: unknown } = { ctx }; void target;",
+    ].map((code) => ({ code: block(code), ruleId: MEMBERS_RULE, message: WIDENED_MESSAGE }));
+    for (const filePath of LAYER_FILES.filter((name) => name !== OWNER_FILE)) {
+      expect(await banCaseFailures(widenings, filePath, COMPACTION_HEADER), filePath).toEqual([]);
+    }
+    const inOwner = await messagesByLine(widenings.map((banCase) => banCase.code), OWNER_FILE, COMPACTION_HEADER);
+    expect(inOwner.flat().filter((message) => message.ruleId === MEMBERS_RULE)).toEqual([]);
+  });
+
   it("bans every escape hatch around the bans in every src file, each with its own message", { timeout: LINT_TIMEOUT_MS }, async () => {
     for (const filePath of LAYER_FILES) {
       expect(await banCaseFailures(HATCHES, filePath, HATCH_HEADER), filePath).toEqual([]);
@@ -695,7 +831,7 @@ describe("repo lint rules", () => {
   it("judges a banned member by what it resolves to: aliases, computed keys and destructuring of the same bans are refused, the same name elsewhere is not", { timeout: LINT_TIMEOUT_MS }, async () => {
     expect(await banCaseFailures(EVASIONS, EXTENSION_FILE)).toEqual([]);
 
-    const perLine = await messagesByLine(SAME_NAMES_ELSEWHERE.map(block), EXTENSION_FILE);
+    const perLine = await messagesByLine(SAME_NAMES_ELSEWHERE.map(block), EXTENSION_FILE, SAME_NAMES_HEADER);
     expect(perLine.flat().filter((message) => message.ruleId === MEMBERS_RULE || message.ruleId === GLOBALS_RULE)).toEqual([]);
   });
 
@@ -752,9 +888,10 @@ describe("repo lint rules", () => {
   it("accepts every import the real src files have", { timeout: LINT_TIMEOUT_MS }, async () => {
     const files = listTree(resolve(root, "src")).filter((name) => name.endsWith(".ts"));
     expect(files.length).toBeGreaterThan(0);
-    for (const name of files) {
-      await expectClear(readFileSync(resolve(root, "src", name), "utf8"), `src/${name}`);
-    }
+    const sources = files.map((name) => [`src/${name}`, readFileSync(resolve(root, "src", name), "utf8")] as const);
+    // Typed lint keeps the last text it was given for a path, and a file's types come from the files it imports: open each one with its real text first.
+    for (const [filePath, code] of sources) await lint(code, filePath);
+    for (const [filePath, code] of sources) await expectClear(code, filePath);
   });
 
   it("keeps src to src/index.ts and flat .ts files in the layer directories, so an import resolves to the file the layer rule judged", { timeout: LINT_TIMEOUT_MS }, async () => {

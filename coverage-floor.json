@@ -1,0 +1,82 @@
+{
+  "vitest": {
+    "overall": {
+      "lines": { "uncovered": 33 },
+      "branches": { "uncovered": 74 },
+      "functions": { "uncovered": 5 }
+    },
+    "files": {
+      "src/compact-status.ts": {
+        "lines": { "uncovered": 0 },
+        "branches": { "uncovered": 0 },
+        "functions": { "uncovered": 0 }
+      },
+      "src/config.ts": {
+        "lines": { "uncovered": 8 },
+        "branches": { "uncovered": 27 },
+        "functions": { "uncovered": 0 }
+      },
+      "src/diagnostic.ts": {
+        "lines": { "uncovered": 0 },
+        "branches": { "uncovered": 0 },
+        "functions": { "uncovered": 0 }
+      },
+      "src/idle-compact.ts": {
+        "lines": { "uncovered": 2 },
+        "branches": { "uncovered": 0 },
+        "functions": { "uncovered": 1 }
+      },
+      "src/index.ts": {
+        "lines": { "uncovered": 11 },
+        "branches": { "uncovered": 15 },
+        "functions": { "uncovered": 3 }
+      },
+      "src/summary-adapter.ts": {
+        "lines": { "uncovered": 12 },
+        "branches": { "uncovered": 32 },
+        "functions": { "uncovered": 1 }
+      }
+    },
+    "unmeasured": []
+  },
+  "node": {
+    "overall": {
+      "lines": { "uncovered": 338 },
+      "branches": { "uncovered": 74 },
+      "functions": { "uncovered": 32 }
+    },
+    "files": {
+      "src/compact-status.ts": {
+        "lines": { "uncovered": 3 },
+        "branches": { "uncovered": 3 },
+        "functions": { "uncovered": 1 }
+      },
+      "src/config.ts": {
+        "lines": { "uncovered": 149 },
+        "branches": { "uncovered": 22 },
+        "functions": { "uncovered": 9 }
+      },
+      "src/diagnostic.ts": {
+        "lines": { "uncovered": 3 },
+        "branches": { "uncovered": 2 },
+        "functions": { "uncovered": 0 }
+      },
+      "src/idle-compact.ts": {
+        "lines": { "uncovered": 37 },
+        "branches": { "uncovered": 1 },
+        "functions": { "uncovered": 5 }
+      },
+      "src/index.ts": {
+        "lines": { "uncovered": 98 },
+        "branches": { "uncovered": 16 },
+        "functions": { "uncovered": 14 }
+      },
+      "src/summary-adapter.ts": {
+        "lines": { "uncovered": 48 },
+        "branches": { "uncovered": 30 },
+        "functions": { "uncovered": 3 }
+      }
+    },
+    "unmeasured": []
+  }
+}

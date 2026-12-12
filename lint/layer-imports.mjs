@@ -11,10 +11,13 @@ const NAME = '[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*'
 const RELATIVE = new RegExp(`^(?:\\./|(?:\\.\\./)+)(?:${NAME}/)*${NAME}$`)
 const PACKAGE = new RegExp(`^(?:@${NAME}/)?${NAME}(?:/${NAME})*$`)
 const NODE_BUILTIN = new RegExp(`^node:${NAME}(?:/${NAME})*$`)
-const ENTRY = /^src\/index(?:\.[^/]+)?$/
-const LAYER_DIRECTORY = /^src\/(core|store|pi)\/./
+const ENTRY_FILE = 'src/index.ts'
+const ENTRY_SPELLING = /^src\/index(?:\.js)?$/
+const LAYER_DIRECTORY = /^src\/(core|store|pi)\/[^/]+$/
 
-const layerOf = file => ENTRY.test(file) ? 'root' : LAYER_DIRECTORY.exec(file)?.[1] ?? null
+const layerOf = file => file === ENTRY_FILE ? 'root' : LAYER_DIRECTORY.exec(file)?.[1] ?? null
+
+const targetLayerOf = file => layerOf(ENTRY_SPELLING.test(file) ? ENTRY_FILE : file)
 
 const isPlain = specifier => RELATIVE.test(specifier) || PACKAGE.test(specifier) || NODE_BUILTIN.test(specifier)
 
@@ -33,7 +36,7 @@ const judge = (from, file, specifier) => {
   if (!isPlain(specifier)) return { messageId: 'spelling', data: { specifier } }
 
   const relative = isRelative(specifier)
-  const target = relative ? layerOf(path.posix.join(path.posix.dirname(file), specifier)) : null
+  const target = relative ? targetLayerOf(path.posix.join(path.posix.dirname(file), specifier)) : null
   const allowed = relative ? target !== null && LAYERS[from].imports.includes(target) : allowsPackage(from, specifier)
   if (allowed) return null
 

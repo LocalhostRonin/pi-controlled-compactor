@@ -1,5 +1,5 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { posix, resolve } from "node:path";
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { posix, resolve, sep } from "node:path";
 import { ESLint } from "eslint";
 import { describe, expect, it } from "vitest";
 import layerImports from "../lint/layer-imports.mjs";
@@ -394,6 +394,29 @@ describe("repo lint rules", () => {
     }
   });
 
+  it("keeps src to src/index.ts and flat .ts files in the layer directories, so an import resolves to the file the layer rule judged", { timeout: LINT_TIMEOUT_MS }, async () => {
+    const placed = async (filePath: string): Promise<boolean> =>
+      !(await lintWithRule("layer-imports", [], 'import "./x.ts";\n', filePath)).some((message) => message.messageId === "unplaced");
+
+    const srcDirectory = resolve(root, "src");
+    const names = readdirSync(srcDirectory, { recursive: true, encoding: "utf8" }).map((name) => name.split(sep).join("/"));
+    expect(names.length).toBeGreaterThan(0);
+
+    const violations: string[] = [];
+    for (const name of names.sort()) {
+      const filePath = `src/${name}`;
+      const kind = lstatSync(resolve(root, filePath));
+      if (kind.isDirectory()) {
+        if (!(await placed(`${filePath}/x.ts`))) violations.push(`${filePath}: a directory that is not a layer`);
+      } else if (!kind.isFile()) {
+        violations.push(`${filePath}: neither a regular file nor a directory`);
+      } else if (!filePath.endsWith(".ts") || filePath.endsWith(".d.ts") || !(await placed(filePath))) {
+        violations.push(`${filePath}: not src/index.ts or a .ts file directly in a layer directory`);
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
   it("lets each layer import what the layer table allows and nothing else, on a real file of each layer", { timeout: LINT_TIMEOUT_MS }, async () => {
     const layers = ["root", "core", "store", "pi"] as const;
     type Layer = (typeof layers)[number];
@@ -501,17 +524,38 @@ describe("repo lint rules", () => {
     const reports = async (code: string, filePath: string): Promise<Array<string | undefined>> =>
       (await lintWithRule("layer-imports", [], code, filePath)).map((message) => message.messageId);
 
-    for (const filePath of ["src/probe.ts", "src/helpers/deep.ts", "tests/probe.test.ts"]) {
+    const noLayerFiles = [
+      "src/probe.ts",
+      "src/helpers/deep.ts",
+      "src/core/deep/x.ts",
+      "src/index.helper.ts",
+      "src/index.mts",
+      "src/index.d.ts",
+      "src/helper.ts",
+      "tests/probe.test.ts",
+    ];
+    for (const filePath of noLayerFiles) {
       expect(await reports('import "./other.ts";\n', filePath), filePath).toEqual(["unplaced"]);
     }
-    expect(await reports('import "../../store/x.ts";\n', "src/core/deep/x.ts")).toEqual(["forbidden"]);
-    expect(await reports('import "../x.ts";\nimport "./y.ts";\n', "src/core/deep/z.ts")).toEqual([]);
-    expect(await reports('import "../../../outside.ts";\n', "src/core/deep/x.ts")).toEqual(["forbidden"]);
+    expect(await reports('import "../store/x.ts";\n', "src/core/x.ts")).toEqual(["forbidden"]);
+    expect(await reports('import "../x.ts";\n', "src/core/z.ts")).toEqual(["forbidden"]);
+    expect(await reports('import "./deep/x.ts";\n', "src/core/z.ts")).toEqual(["forbidden"]);
+    expect(await reports('import "../../outside.ts";\n', "src/core/x.ts")).toEqual(["forbidden"]);
     expect(await reports('import "../core";\n', "src/pi/extension.ts")).toEqual(["forbidden"]);
-    expect(await reports('import "./a";\nimport "./b.d.ts";\n', "src/core/x.ts")).toEqual([]);
+    expect(await reports('import "./a";\nimport "./b.d.ts";\nimport "./y.ts";\n', "src/core/x.ts")).toEqual([]);
+
+    const noLayerTargets = ["../index.helper.ts", "../index.mts", "../index.d.ts", "../index.mjs", "../helper.ts"];
+    for (const filePath of ["src/pi/extension.ts", "src/core/x.ts"]) {
+      for (const target of noLayerTargets) {
+        const [report] = await lintWithRule("layer-imports", [], `import "${target}";\n`, filePath);
+        expect(report.message, `${filePath} importing ${target}`).toMatch(/points at a file in no layer\.$/);
+      }
+    }
 
     const [entry] = await lintWithRule("layer-imports", [], 'import "../index";\n', "src/pi/extension.ts");
     expect(entry.message).toBe('src/pi/ may import only src/core/, src/store/, src/pi/ and @earendil-works/*, but "../index" points at src/index.ts.');
+    const [entryJs] = await lintWithRule("layer-imports", [], 'import "../index.js";\n', "src/core/x.ts");
+    expect(entryJs.message).toBe('src/core/ may import only src/core/, but "../index.js" points at src/index.ts.');
     const [builtin] = await lintWithRule("layer-imports", [], 'import "node:os";\n', "src/store/x.ts");
     expect(builtin.message).toBe('src/store/ may import only src/core/, src/store/, node:fs, node:fs/promises and node:path, but "node:os" points at a package.');
   });
@@ -541,7 +585,7 @@ async function lintWithRule(
     overrideConfigFile: true,
     overrideConfig: [
       {
-        files: ["**/*.ts", "**/*.mjs"],
+        files: ["**/*.ts", "**/*.mts", "**/*.mjs"],
         plugins: { local: { rules: { "layer-imports": layerImports, "no-unlisted-comments": noUnlistedComments, "no-stacked-doc-blocks": noStackedDocBlocks } } },
         rules: { [`local/${rule}`]: ["error", ...options] },
       },

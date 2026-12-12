@@ -1,6 +1,7 @@
 /**
- * The coverage floor: parsing lcov, holding a measurement to the committed floor, raising the floor, and
- * comparing two floors. Pure functions; scripts/coverage.mjs does the running and the reading.
+ * The coverage floor: measuring src/ from lcov or from raw V8 reports, holding a measurement to the committed
+ * floor, raising the floor, and comparing two floors. Pure functions; scripts/coverage.mjs does the running
+ * and the reading.
  *
  * Two test runners measure src/ and each keeps its own floor, { vitest, node }. They count differently
  * (vitest counts executable statements, node counts every line), so their numbers are never summed or merged.
@@ -10,6 +11,10 @@
  * than the measurement lets coverage fall back unseen. Every floor is validated before it is compared,
  * because a malformed entry compares as "not above" in both directions.
  */
+
+import { mergeProcessCovs } from "@bcoe/v8-coverage";
+import { relative } from "node:path";
+import { fileURLToPath } from "node:url";
 
 export const RUNNERS = ["vitest", "node"];
 export const METRICS = ["lines", "branches", "functions"];
@@ -78,6 +83,11 @@ const validateFloors = (floors, label) => {
   return RUNNERS.flatMap((runner) => validateRunnerFloor(floors[runner], `${label} ${runner}`));
 };
 
+const measurement = (entries) => ({
+  overall: each(METRICS, (metric) => ({ uncovered: entries.reduce((count, [, file]) => count + file[metric].uncovered, 0) })),
+  files: byPath(Object.fromEntries(entries)),
+});
+
 export const parseLcov = (text) => {
   const files = {};
   let file;
@@ -102,9 +112,79 @@ export const parseLcov = (text) => {
       if (file[metric].covered > file[metric].total) throw new Error(`lcov record for ${path} covers more ${metric} than it has`);
     }
   }
-  const measured = Object.entries(files).map(([path, file]) => [path, each(METRICS, (metric) => ({ uncovered: file[metric].total - file[metric].covered }))]);
-  const overall = each(METRICS, (metric) => ({ uncovered: measured.reduce((count, [, file]) => count + file[metric].uncovered, 0) }));
-  return { overall, files: byPath(Object.fromEntries(measured)) };
+  return measurement(Object.entries(files).map(([path, file]) => [path, each(METRICS, (metric) => ({ uncovered: file[metric].total - file[metric].covered }))]));
+};
+
+const LINE_BREAK = /(?<=\r?\n)/u;
+const LINE_ENDING = /\r?\n$/u;
+
+// A blank line starts covered, as in Node's own report: no range has to reach it.
+const sourceLines = (source) => {
+  let offset = 0;
+  return source.split(LINE_BREAK).map((text) => {
+    const start = offset;
+    offset += text.length;
+    const end = offset - (LINE_ENDING.exec(text)?.[0].length ?? 0);
+    return { start, end, covered: start === end };
+  });
+};
+
+// Node's own rule (lib/internal/test_runner/coverage.js): a range sets every line it wholly covers, and a later or nested range overrides an earlier one.
+const markLines = ({ startOffset, endOffset, count }, lines) => {
+  let low = 0;
+  let high = lines.length;
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    if (startOffset >= lines[mid]?.start && startOffset <= lines[mid]?.end) {
+      for (let index = mid; endOffset > lines[index]?.start; index++) {
+        if (startOffset <= lines[index].start && endOffset >= lines[index].end) lines[index].covered = count > 0;
+      }
+      return;
+    }
+    if (startOffset >= lines[mid]?.end) low = mid + 1;
+    else high = mid - 1;
+  }
+};
+
+// V8 reports a script as its functions, the first being the script itself: only the others are counted as functions.
+const measureScript = ({ functions }, source) => {
+  const lines = sourceLines(source);
+  let branches = 0;
+  let uncoveredFunctions = 0;
+  functions.forEach(({ isBlockCoverage, ranges }, index) => {
+    for (const range of ranges) {
+      markLines(range, lines);
+      if (isBlockCoverage && range.count === 0) branches++;
+    }
+    if (index > 0 && ranges.length > 0 && ranges[0].count === 0) uncoveredFunctions++;
+  });
+  return {
+    lines: { uncovered: lines.filter((line) => !line.covered).length },
+    branches: { uncovered: branches },
+    functions: { uncovered: uncoveredFunctions },
+  };
+};
+
+const sourcePathOf = (url, root) => {
+  if (!url.startsWith("file:")) return undefined;
+  const path = relative(root, fileURLToPath(url)).replaceAll("\\", "/");
+  return path.startsWith("src/") && SOURCE_PATTERN.test(path) ? path : undefined;
+};
+
+/**
+ * Measures the sources under <root>/src from the raw V8 coverage of every process that ran them, counting
+ * what no process reached with Node's own arithmetic. readSource(path) returns the text of a source by its
+ * path relative to root. The reports are merged by @bcoe/v8-coverage, as vitest merges them. Node's own merge
+ * of per-process reports depends on the order they are read in and reads an area as run when no process ran
+ * it: it keeps a never-run range only where another never-run range contains it, and drops the rest.
+ */
+export const measureV8 = (reports, { root, readSource }) => {
+  const sources = reports.map(({ result }) => ({ result: result.filter(({ url }) => sourcePathOf(url, root) !== undefined) }));
+  const merged = mergeProcessCovs(JSON.parse(JSON.stringify(sources)));
+  return measurement(merged.result.map((script) => {
+    const path = sourcePathOf(script.url, root);
+    return [path, measureScript(script, readSource(path))];
+  }));
 };
 
 export const formatFloor = (floors) => `${JSON.stringify(each(RUNNERS, (runner) => ({

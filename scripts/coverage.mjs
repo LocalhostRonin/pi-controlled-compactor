@@ -12,13 +12,14 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   NODE_CASES_FILES, NODE_CONTRACT_FILES, NODE_FLAGS, SOURCE_GLOB, SOURCE_PATTERN, VITEST_SUBCOMMAND,
-  check, floorlessBaseFailures, formatFloor, formatProblems, parseLcov, raise, ratchet,
+  check, floorlessBaseFailures, formatFloor, formatProblems, measureV8, parseLcov, raise, ratchet,
 } from "./coverage-floor.mjs";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const FLOOR_FILE = "coverage-floor.json";
 const VITEST_BIN = join(ROOT, "node_modules", "vitest", "vitest.mjs");
 const VITEST_REPORTS = "coverage";
+const V8_REPORT = /^coverage-\d+-\d{13}-\d+\.json$/;
 
 const fail = (failures) => {
   for (const failure of failures) console.error(`coverage: ${failure}`);
@@ -55,7 +56,7 @@ const childEnv = () => {
   return env;
 };
 
-const run = (args) => spawnSync(process.execPath, args, { cwd: ROOT, stdio: "inherit", env: childEnv() });
+const run = (args, env = {}) => spawnSync(process.execPath, args, { cwd: ROOT, stdio: "inherit", env: { ...childEnv(), ...env } });
 
 const exitOf = (result) => result.status === null ? `signal ${result.signal}` : `exit ${result.status}`;
 
@@ -64,6 +65,18 @@ const readLcov = (runner, path) => {
     return { measured: parseLcov(readFileSync(path, "utf8")) };
   } catch (error) {
     return { failure: `the ${runner} lcov cannot be read: ${error.message}` };
+  }
+};
+
+const readV8 = (dir) => {
+  try {
+    const reports = readdirSync(dir)
+      .filter((name) => V8_REPORT.test(name))
+      .sort()
+      .map((name) => JSON.parse(readFileSync(join(dir, name), "utf8")));
+    return { measured: measureV8(reports, { root: ROOT, readSource: (path) => readFileSync(join(ROOT, path), "utf8") }) };
+  } catch (error) {
+    return { failure: `the node coverage cannot be measured: ${error.message}` };
   }
 };
 
@@ -82,17 +95,13 @@ const measureVitest = () => {
 const measureNode = () => {
   const dir = mkdtempSync(join(tmpdir(), "psc-coverage-"));
   try {
-    const lcov = join(dir, "coverage.lcov");
     const result = run([
       ...NODE_FLAGS,
-      "--experimental-test-coverage",
-      `--test-coverage-include=${SOURCE_GLOB}`,
       "--test-reporter=spec", "--test-reporter-destination=stdout",
-      "--test-reporter=lcov", `--test-reporter-destination=${lcov}`,
       "--test", NODE_CASES_FILES, NODE_CONTRACT_FILES,
-    ]);
+    ], { NODE_V8_COVERAGE: dir });
     return result.status === 0
-      ? readLcov("node", lcov)
+      ? readV8(dir)
       : { failure: `the node tests did not pass (${exitOf(result)})` };
   } finally {
     rmSync(dir, { recursive: true, force: true });

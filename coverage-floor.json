@@ -66,14 +66,14 @@
   },
   "node": {
     "overall": {
-      "lines": { "uncovered": 257 },
-      "branches": { "uncovered": 74 },
+      "lines": { "uncovered": 278 },
+      "branches": { "uncovered": 93 },
       "functions": { "uncovered": 18 }
     },
     "files": {
       "src/core/config.ts": {
-        "lines": { "uncovered": 113 },
-        "branches": { "uncovered": 20 },
+        "lines": { "uncovered": 127 },
+        "branches": { "uncovered": 31 },
         "functions": { "uncovered": 6 }
       },
       "src/core/status-labels.ts": {
@@ -97,8 +97,8 @@
         "functions": { "uncovered": 0 }
       },
       "src/pi/compactor.ts": {
-        "lines": { "uncovered": 55 },
-        "branches": { "uncovered": 17 },
+        "lines": { "uncovered": 62 },
+        "branches": { "uncovered": 23 },
         "functions": { "uncovered": 4 }
       },
       "src/pi/diagnostic.ts": {
@@ -118,7 +118,7 @@
       },
       "src/pi/summary-adapter.ts": {
         "lines": { "uncovered": 34 },
-        "branches": { "uncovered": 20 },
+        "branches": { "uncovered": 22 },
         "functions": { "uncovered": 1 }
       },
       "src/store/config-files.ts": {

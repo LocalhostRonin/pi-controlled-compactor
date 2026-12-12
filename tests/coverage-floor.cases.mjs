@@ -6,9 +6,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
   NODE_CASES_FILES, NODE_CONTRACT_FILES, NODE_FLAGS, RUNNERS, VITEST_SUBCOMMAND,
   check, floorlessBaseFailures, formatFloor, formatProblems, parseLcov, raise, ratchet,
@@ -443,6 +443,7 @@ const committedFloor = () => ({ vitest: PER_RUNNER_FLOOR(), node: PER_RUNNER_FLO
 const commandEnv = () => Object.fromEntries(Object.entries(process.env)
   .filter(([key]) => key !== "NODE_TEST_CONTEXT" && key !== "NODE_V8_COVERAGE" && !key.startsWith("GIT_")));
 
+// The scripts import their dependencies and run vitest from node_modules, so the temp repo borrows this one's; tmp is the temp dir the commands see.
 const inTempRepo = (body) => {
   const dir = mkdtempSync(join(tmpdir(), "psc-coverage-cli-"));
   try {
@@ -450,11 +451,18 @@ const inTempRepo = (body) => {
     for (const name of ["coverage.mjs", "coverage-floor.mjs"]) cpSync(join(ROOT, "scripts", name), join(dir, "scripts", name));
     mkdirSync(join(dir, "src"));
     writeFileSync(join(dir, "src", "a.ts"), "");
+    symlinkSync(join(ROOT, "node_modules"), join(dir, "node_modules"));
+    mkdirSync(join(dir, "tmp"));
+    writeFileSync(join(dir, ".gitignore"), "node_modules\ntmp\n");
+    const env = () => ({ ...commandEnv(), TMPDIR: join(dir, "tmp") });
     const git = (...args) => execFileSync("git", [...GIT_FLAGS, ...args], { cwd: dir, stdio: "pipe", env: commandEnv() });
-    const cli = (...args) => spawnSync(process.execPath, ["scripts/coverage.mjs", ...args], { cwd: dir, encoding: "utf8", env: commandEnv() });
-    const write = (name, text) => writeFileSync(join(dir, name), text);
+    const cli = (...args) => spawnSync(process.execPath, ["scripts/coverage.mjs", ...args], { cwd: dir, encoding: "utf8", env: env() });
+    const write = (name, text) => {
+      mkdirSync(dirname(join(dir, name)), { recursive: true });
+      writeFileSync(join(dir, name), text);
+    };
     git("init", "--quiet");
-    body({ git, cli, write });
+    body({ git, cli, write, tmp: join(dir, "tmp") });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -516,6 +524,8 @@ test("the ratchet command passes a base with no floor only when that base had no
     inTempRepo(({ git, cli, write }) => {
       if (row.manifest !== undefined) write("package.json", row.manifest);
       commitAll(git, "base without a floor");
+      // Only the base's manifest is under test: the scripts cannot import their dependency past a malformed one in the working tree.
+      write("package.json", "{}");
       write("coverage-floor.json", formatFloor(committedFloor()));
       const outcome = cli("--ratchet", "HEAD");
       assert.equal(outcome.status, row.status, `${row.name}: ${outcome.stderr}`);
@@ -534,6 +544,20 @@ test("every command names a floor missing from the working tree instead of faili
       assert.match(outcome.stderr, /coverage: coverage-floor\.json is missing from the working tree/, args.join(" "));
       assert.doesNotMatch(outcome.stderr, /ENOENT/, args.join(" "));
     }
+  });
+});
+
+test("a failing node test run leaves no coverage directory behind", { timeout: 2 * CLI_TIMEOUT_MS }, () => {
+  inTempRepo(({ cli, write, tmp }) => {
+    write("coverage-floor.json", formatFloor(committedFloor()));
+    // Keeps vitest's cache out of the shared node_modules.
+    write("vitest.config.mjs", 'export default { cacheDir: "tmp/vite" };\n');
+    write("tests/passes.test.ts", 'import { test } from "vitest";\ntest("passes", () => {});\n');
+    write("tests/fails.cases.mjs", 'import test from "node:test";\ntest("fails", () => { throw new Error("on purpose"); });\n');
+    const outcome = cli();
+    assert.equal(outcome.status, 1, outcome.stderr);
+    assert.match(outcome.stderr, /coverage: the node tests did not pass \(exit 1\)/);
+    assert.deepEqual(readdirSync(tmp).filter((name) => name.startsWith("psc-coverage-")), []);
   });
 });
 

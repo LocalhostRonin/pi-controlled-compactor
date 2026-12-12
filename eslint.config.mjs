@@ -2,6 +2,7 @@ import js from '@eslint/js'
 import { defineConfig } from 'eslint/config'
 import tseslint from 'typescript-eslint'
 import commentAllowlist from './lint/comment-allowlist.json' with { type: 'json' }
+import layerImports from './lint/layer-imports.mjs'
 import noStackedDocBlocks from './lint/no-stacked-doc-blocks.mjs'
 import noUnlistedComments from './lint/no-unlisted-comments.mjs'
 
@@ -9,11 +10,6 @@ const timerMessage = 'Timers live only in the idle scheduler, src/pi/idle-compac
 const fsMessage = 'Files are read and written only under src/store/. Pass what you need in as a value or a function.'
 const piMessage = 'Pi (@earendil-works/*) is imported only under src/pi/. Pass what you need in as a value or a function.'
 const dynamicImportMessage = 'Imports are static: import() and typeof import("...") would slip past the layer rules.'
-const coreMessage = 'src/core/ is pure and imports only its own files (./...): no Pi, no node modules, no ../store, no ../pi.'
-const storeMessage = 'src/store/ imports src/core/ (../core/...), its own files, node:fs, node:fs/promises and node:path only.'
-const rootMessage = 'src/index.ts only re-exports from ./pi/... and ./core/...; it holds no logic and imports nothing else.'
-const piLayerMessage = 'src/pi/ imports src/core/ (../core/...), src/store/ (../store/...), its own files (./...) and Pi (@earendil-works/*) only; it must not import src/index.ts: the entry file imports src/pi/, never the reverse.'
-const climbMessage = 'An import path may not step up in the middle (a/../b): name the target directly, so the layer rules see where it lands.'
 
 const moduleNames = names => `/^(${names.join('|').replaceAll('/', '\\/')})$/`
 
@@ -63,17 +59,13 @@ const syntaxRules = ({ deferrals = deferralNames, fs = true, pi = true } = {}) =
   ...pi ? [nameArgument(piModule, piMessage)] : [],
 ]
 
-const importRules = ({ paths = [], patterns = [] } = {}) => ['error', {
+const importRules = ({ paths = [] } = {}) => ['error', {
   paths: [...timersModules.map(name => ({ name, message: timerMessage })), ...paths],
-  patterns,
 }]
 
 const bannedFs = fsModules.map(name => ({ name, message: fsMessage }))
-const bannedPi = { regex: '^@earendil-works/', message: piMessage, caseSensitive: true }
-const climbing = { regex: '/\\.\\.(/|$)', message: climbMessage, caseSensitive: true }
-const allowOnly = (allowed, message) => [{ regex: `^(?!${allowed.join('|')})`, message, caseSensitive: true }, climbing]
 
-const local = { rules: { 'no-unlisted-comments': noUnlistedComments, 'no-stacked-doc-blocks': noStackedDocBlocks } }
+const local = { rules: { 'layer-imports': layerImports, 'no-unlisted-comments': noUnlistedComments, 'no-stacked-doc-blocks': noStackedDocBlocks } }
 
 const unusedVars = ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_', caughtErrorsIgnorePattern: '^_' }]
 
@@ -90,11 +82,12 @@ export default defineConfig(
     },
     plugins: { local },
     rules: {
+      'local/layer-imports': 'error',
       'local/no-unlisted-comments': ['error', { allowlist: commentAllowlist }],
       eqeqeq: 'error',
       'no-console': 'error',
       'no-restricted-syntax': syntaxRules(),
-      'no-restricted-imports': importRules({ paths: bannedFs, patterns: [bannedPi] }),
+      'no-restricted-imports': importRules({ paths: bannedFs }),
       '@typescript-eslint/switch-exhaustiveness-check': 'error',
       '@typescript-eslint/no-unused-vars': unusedVars,
       '@typescript-eslint/no-unnecessary-condition': ['error', { allowConstantLoopConditions: true }],
@@ -103,26 +96,15 @@ export default defineConfig(
     },
   },
   {
-    files: ['src/index.ts'],
-    rules: { 'no-restricted-imports': importRules({ patterns: allowOnly(['\\./pi/', '\\./core/'], rootMessage) }) },
-  },
-  {
-    files: ['src/core/**/*.{ts,tsx,mts,cts}'],
-    rules: { 'no-restricted-imports': importRules({ patterns: allowOnly(['\\./'], coreMessage) }) },
-  },
-  {
     files: ['src/store/**/*.{ts,tsx,mts,cts}'],
     rules: {
       'no-restricted-syntax': syntaxRules({ fs: false }),
-      'no-restricted-imports': importRules({ patterns: allowOnly(['\\./', '\\.\\./core/', 'node:fs$', 'node:fs/promises$', 'node:path$'], storeMessage) }),
+      'no-restricted-imports': importRules(),
     },
   },
   {
     files: ['src/pi/**/*.{ts,tsx,mts,cts}'],
-    rules: {
-      'no-restricted-syntax': syntaxRules({ pi: false }),
-      'no-restricted-imports': importRules({ paths: bannedFs, patterns: allowOnly(['\\./', '\\.\\./core/', '\\.\\./store/', '@earendil-works/'], piLayerMessage) }),
-    },
+    rules: { 'no-restricted-syntax': syntaxRules({ pi: false }) },
   },
   {
     files: ['src/pi/diagnostic.ts'],

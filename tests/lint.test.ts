@@ -1,7 +1,8 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { posix, resolve } from "node:path";
 import { ESLint } from "eslint";
 import { describe, expect, it } from "vitest";
+import layerImports from "../lint/layer-imports.mjs";
 import noStackedDocBlocks from "../lint/no-stacked-doc-blocks.mjs";
 import noUnlistedComments from "../lint/no-unlisted-comments.mjs";
 
@@ -20,6 +21,8 @@ const CORE_FILE = "src/core/config.ts";
 const STORE_FILE = "src/store/config-files.ts";
 const PI_FILE = "src/pi/summary-adapter.ts";
 const ROOT_FILE = "src/index.ts";
+
+const LAYER_RULE = "local/layer-imports";
 
 // The repo config, with type information for the in-memory fixtures served by the tsconfig's default project.
 const eslint = new ESLint({
@@ -54,8 +57,29 @@ async function expectBanned(code: string, filePath: string, ruleId: string, mess
 }
 
 async function expectClear(code: string, filePath: string): Promise<void> {
-  const restricted = (await lint(code, filePath)).filter((message) => message.ruleId === "no-restricted-imports" || message.ruleId === "no-restricted-syntax");
+  const restricted = (await lint(code, filePath)).filter(
+    (message) => message.ruleId === "no-restricted-imports" || message.ruleId === "no-restricted-syntax" || message.ruleId === LAYER_RULE,
+  );
   expect(restricted.map((message) => message.message), `${filePath}: ${code}`).toEqual([]);
+}
+
+function importForms(specifier: string, tag: string): string[] {
+  const quoted = JSON.stringify(specifier);
+  const forms: Array<(id: string) => string> = [
+    (id) => `import { ${id} } from ${quoted};\n`,
+    (id) => `import ${id} from ${quoted};\n`,
+    (id) => `import * as ${id} from ${quoted};\n`,
+    () => `import ${quoted};\n`,
+    (id) => `import type { ${id} } from ${quoted};\n`,
+    (id) => `import { type ${id} } from ${quoted};\n`,
+    () => `export * from ${quoted};\n`,
+    (id) => `export * as ${id} from ${quoted};\n`,
+    (id) => `export { ${id} } from ${quoted};\n`,
+    (id) => `export type { ${id} } from ${quoted};\n`,
+    (id) => `import ${id} = require(${quoted});\n`,
+    (id) => `export import ${id} = require(${quoted});\n`,
+  ];
+  return forms.map((form, index) => form(`${tag}${index}`));
 }
 
 describe("repo lint rules", () => {
@@ -223,20 +247,20 @@ describe("repo lint rules", () => {
       'export { uuidv7 } from "@earendil-works/pi-ai";\n',
       'export * from "@earendil-works/pi-ai";\n',
     ];
-    for (const code of snippets) await expectBanned(code, CORE_FILE, "no-restricted-imports", "src/core/ is pure");
+    for (const code of snippets) await expectBanned(code, CORE_FILE, LAYER_RULE, "src/core/ may import only src/core/");
   });
 
   it("keeps src/core from importing src/store, src/pi or the entry file", { timeout: LINT_TIMEOUT_MS }, async () => {
     for (const target of ["../store/config-files.ts", "../pi/extension.ts", "../index.ts"]) {
-      await expectBanned(`import { x } from "${target}";\nexport const y = x;\n`, CORE_FILE, "no-restricted-imports", "src/core/ is pure");
-      await expectBanned(`export { x } from "${target}";\n`, CORE_FILE, "no-restricted-imports", "src/core/ is pure");
+      await expectBanned(`import { x } from "${target}";\nexport const y = x;\n`, CORE_FILE, LAYER_RULE, "src/core/ may import only src/core/");
+      await expectBanned(`export { x } from "${target}";\n`, CORE_FILE, LAYER_RULE, "src/core/ may import only src/core/");
     }
     await expectClear('import { isObject } from "./config.ts";\nexport const y = isObject;\n', CORE_FILE);
   });
 
   it("keeps node modules out of src/core, bare or prefixed", { timeout: LINT_TIMEOUT_MS }, async () => {
     for (const module of ["node:path", "path", "node:fs", "node:os", "node:url"]) {
-      await expectBanned(`import { sep } from "${module}";\nexport const s = sep;\n`, CORE_FILE, "no-restricted-imports", "src/core/ is pure");
+      await expectBanned(`import { sep } from "${module}";\nexport const s = sep;\n`, CORE_FILE, LAYER_RULE, "src/core/ may import only src/core/");
     }
   });
 
@@ -259,7 +283,7 @@ describe("repo lint rules", () => {
       'import { tmpdir } from "node:os";\nexport const y = tmpdir;\n',
       'import { cpus } from "os";\nexport const y = cpus;\n',
     ];
-    for (const code of banned) await expectBanned(code, STORE_FILE, "no-restricted-imports", "src/store/ imports");
+    for (const code of banned) await expectBanned(code, STORE_FILE, LAYER_RULE, "src/store/ may import only");
   });
 
   it("bans the fs modules in every src file outside src/store, type and re-export forms included", { timeout: LINT_TIMEOUT_MS }, async () => {
@@ -272,11 +296,11 @@ describe("repo lint rules", () => {
       'export { readFile } from "node:fs/promises";\n',
       'export * from "node:fs";\n',
     ];
-    for (const filePath of [PI_FILE, PROBE_FILE]) {
+    for (const filePath of [CORE_FILE, PI_FILE, ROOT_FILE, PROBE_FILE]) {
       for (const code of snippets) await expectBanned(code, filePath, "no-restricted-imports", "src/store/");
     }
-    await expectBanned(snippets[0], CORE_FILE, "no-restricted-imports", "src/core/ is pure");
-    await expectBanned(snippets[0], ROOT_FILE, "no-restricted-imports", "src/index.ts only re-exports");
+    await expectBanned(snippets[0], CORE_FILE, LAYER_RULE, "src/core/ may import only src/core/");
+    await expectBanned(snippets[0], ROOT_FILE, LAYER_RULE, "src/index.ts may import only src/core/ and src/pi/");
   });
 
   it("bans Pi in every src file outside src/pi, re-exports included, and allows it inside", { timeout: LINT_TIMEOUT_MS }, async () => {
@@ -287,9 +311,10 @@ describe("repo lint rules", () => {
       'export { uuidv7 } from "@earendil-works/pi-ai";\n',
     ];
     for (const code of snippets) {
-      await expectBanned(code, PROBE_FILE, "no-restricted-imports", "imported only under src/pi/");
-      await expectBanned(code, STORE_FILE, "no-restricted-imports", "src/store/ imports");
-      await expectBanned(code, ROOT_FILE, "no-restricted-imports", "src/index.ts only re-exports");
+      await expectBanned(code, CORE_FILE, LAYER_RULE, "src/core/ may import only");
+      await expectBanned(code, STORE_FILE, LAYER_RULE, "src/store/ may import only");
+      await expectBanned(code, ROOT_FILE, LAYER_RULE, "src/index.ts may import only");
+      await expectBanned(code, PROBE_FILE, LAYER_RULE, "is in no layer");
       await expectClear(code, PI_FILE);
     }
   });
@@ -340,48 +365,155 @@ describe("repo lint rules", () => {
       'export * from "@earendil-works/pi-ai";\n',
       'export * from "some-package";\n',
       'import { x } from "./store/config-files.ts";\nexport const y = x;\n',
-    ]) await expectBanned(code, ROOT_FILE, "no-restricted-imports", "src/index.ts only re-exports");
-  });
-
-  it("bans an import path that steps up in the middle, so a layer cannot be reached around its rule", { timeout: LINT_TIMEOUT_MS }, async () => {
-    const cases: Array<[string, string]> = [
-      [CORE_FILE, "./../store/config-files.ts"],
-      [STORE_FILE, "../core/../pi/extension.ts"],
-      [ROOT_FILE, "./pi/../store/config-files.ts"],
-      [PI_FILE, "../pi/../index.ts"],
-    ];
-    for (const [filePath, target] of cases) {
-      await expectBanned(`import { x } from "${target}";\nexport const y = x;\n`, filePath, "no-restricted-imports", "may not step up");
-      await expectBanned(`export * from "${target}";\n`, filePath, "no-restricted-imports", "may not step up");
-    }
+    ]) await expectBanned(code, ROOT_FILE, LAYER_RULE, "src/index.ts may import only src/core/ and src/pi/");
   });
 
   it("keeps src/pi from importing the entry file and lets it import core, store and Pi", { timeout: LINT_TIMEOUT_MS }, async () => {
-    await expectBanned('import { x } from "../index.ts";\nexport const y = x;\n', PI_FILE, "no-restricted-imports", "must not import src/index.ts");
-    await expectBanned('export { x } from "../index.ts";\n', PI_FILE, "no-restricted-imports", "must not import src/index.ts");
+    for (const target of ["../index.ts", "../index.js", "../index"]) {
+      await expectBanned(`import { x } from "${target}";\nexport const y = x;\n`, PI_FILE, LAYER_RULE, "src/pi/ may import only");
+      await expectBanned(`export { x } from "${target}";\n`, PI_FILE, LAYER_RULE, "src/pi/ may import only");
+    }
     await expectClear(
       [
         'import { getAgentDir } from "@earendil-works/pi-coding-agent";',
         'import { isObject } from "../core/config.ts";',
         'import { loadProfileConfig } from "../store/config-files.ts";',
-        "export const y = [getAgentDir, isObject, loadProfileConfig];",
+        'import { x } from "./other.ts";',
+        "export const y = [getAgentDir, isObject, loadProfileConfig, x];",
         "",
       ].join("\n"),
       PI_FILE,
     );
   });
 
-  it("keeps src/pi from naming the entry file in any spelling, imports only core, store, its own files and Pi, and accepts every import src/pi has", { timeout: LINT_TIMEOUT_MS }, async () => {
-    for (const target of ["../index.ts", ".././index.ts", "..//index.ts", "..", "../"]) {
-      await expectBanned(`import { x } from "${target}";\nexport const y = x;\n`, PI_FILE, "no-restricted-imports", "must not import src/index.ts");
-      await expectBanned(`export * from "${target}";\n`, PI_FILE, "no-restricted-imports", "must not import src/index.ts");
+  it("accepts every import the real src files have", { timeout: LINT_TIMEOUT_MS }, async () => {
+    const files = readdirSync(resolve(root, "src"), { recursive: true, encoding: "utf8" }).filter((name) => name.endsWith(".ts"));
+    expect(files.length).toBeGreaterThan(0);
+    for (const name of files) {
+      await expectClear(readFileSync(resolve(root, "src", name), "utf8"), `src/${name}`);
     }
-    for (const target of ["../other.ts", "some-package", "node:path"]) {
-      await expectBanned(`import { x } from "${target}";\nexport const y = x;\n`, PI_FILE, "no-restricted-imports", "src/pi/ imports");
+  });
+
+  it("lets each layer import what the layer table allows and nothing else, on a real file of each layer", { timeout: LINT_TIMEOUT_MS }, async () => {
+    const layers = ["root", "core", "store", "pi"] as const;
+    type Layer = (typeof layers)[number];
+    const files: Record<Layer, string> = { root: ROOT_FILE, core: CORE_FILE, store: STORE_FILE, pi: PI_FILE };
+    const targets: Record<Layer, string> = { root: "src/index.ts", core: "src/core/status-labels.ts", store: "src/store/config-files.ts", pi: "src/pi/extension.ts" };
+    const allowedLayers: Record<Layer, Layer[]> = { root: ["core", "pi"], core: ["core"], store: ["core", "store"], pi: ["core", "store", "pi"] };
+    const packages = ["node:fs", "node:fs/promises", "node:path", "node:os", "node:timers", "fs", "path", "@earendil-works/pi-ai", "@earendil-works/pi-coding-agent", "some-package"];
+    const allowedPackages: Record<Layer, string[]> = {
+      root: [],
+      core: [],
+      store: ["node:fs", "node:fs/promises", "node:path"],
+      pi: ["@earendil-works/pi-ai", "@earendil-works/pi-coding-agent"],
+    };
+
+    let pairs = 0;
+    for (const from of layers) {
+      const entries = [
+        ...layers.map((to) => {
+          const relativePath = posix.relative(posix.dirname(files[from]), targets[to]);
+          return { specifier: relativePath.startsWith(".") ? relativePath : `./${relativePath}`, allowed: allowedLayers[from].includes(to) };
+        }),
+        ...packages.map((specifier) => ({ specifier, allowed: allowedPackages[from].includes(specifier) })),
+      ];
+      const code = entries.map((entry) => `import ${JSON.stringify(entry.specifier)};\n`).join("");
+      const reported = new Map(
+        (await lint(code, files[from])).filter((message) => message.ruleId === LAYER_RULE).map((message) => [message.line, message.messageId]),
+      );
+      expect(
+        entries.map((entry, index) => [entry.specifier, reported.get(index + 1) ?? "clear"]),
+        `${files[from]} importing each layer and package`,
+      ).toEqual(entries.map((entry) => [entry.specifier, entry.allowed ? "clear" : "forbidden"]));
+      pairs += entries.length;
     }
-    for (const name of readdirSync(resolve(root, "src/pi"))) {
-      await expectClear(readFileSync(resolve(root, "src/pi", name), "utf8"), `src/pi/${name}`);
+    expect(pairs).toBe(56);
+  });
+
+  it("judges the import and export forms alike, type-only, inline type, side-effect and import-equals included", { timeout: LINT_TIMEOUT_MS }, async () => {
+    const forbidden = importForms("../store/config-files.ts", "f");
+    const forbiddenReports = (await lint(forbidden.join(""), CORE_FILE)).filter((message) => message.ruleId === LAYER_RULE);
+    expect(forbiddenReports.map((message) => [message.line, message.messageId])).toEqual(forbidden.map((_statement, index) => [index + 1, "forbidden"]));
+
+    const allowed = importForms("./config.ts", "a");
+    expect((await lint(allowed.join(""), CORE_FILE)).filter((message) => message.ruleId === LAYER_RULE)).toEqual([]);
+  });
+
+  it("judges where an import points, not how it is spelled: every evasion is refused from every layer, in every form", { timeout: LINT_TIMEOUT_MS }, async () => {
+    const evasions = [
+      "./..\\index.ts",
+      "../core/..\\index.ts",
+      "./%2e%2e/index.ts",
+      "./%2E%2E/index.ts",
+      "./.%2e/index.ts",
+      "./.\t./index.ts",
+      "./.\n./index.ts",
+      "./a\u0000.ts",
+      ".././index.ts",
+      "..",
+      "../",
+      "..//index.ts",
+      "./..\\store/config-files.ts",
+      "./core/..\\store/x.ts",
+      "./../store/config-files.ts",
+      "../core/../pi/extension.ts",
+      "./pi/../store/config-files.ts",
+      "../pi/../index.ts",
+      "./../index.ts",
+      "./..",
+      "./../",
+      "././../index.ts",
+      "../core/..",
+      "../core/",
+      "./",
+      ".",
+      "./a b.ts",
+      "./a?x.ts",
+      "./a#x.ts",
+      "./.hidden.ts",
+      "./a..b.ts",
+      "./a//b.ts",
+      "/work/repo/src/index.ts",
+      "file:///work/repo/src/index.ts",
+      "#entry",
+      "@earendil-works/..",
+      "@earendil-works",
+      "@earendil-works/pi-coding-agent/../../../src/index.ts",
+      "@earendil-works/../../src/index.ts",
+      "node:fs/../path",
+      "node:",
+    ];
+    for (const filePath of [CORE_FILE, STORE_FILE, PI_FILE, ROOT_FILE]) {
+      const statements = evasions.flatMap((specifier, index) => importForms(specifier, `e${index}_`));
+      const reported = new Set(
+        (await lint(statements.join(""), filePath))
+          .filter((message) => message.ruleId === LAYER_RULE && message.messageId === "spelling")
+          .map((message) => message.line),
+      );
+      expect(
+        statements.filter((_statement, index) => !reported.has(index + 1)),
+        `${filePath}: statements the layer check let through`,
+      ).toEqual([]);
     }
+  });
+
+  it("reports an import from a file in no layer, and one that reaches a file in no layer", async () => {
+    const reports = async (code: string, filePath: string): Promise<Array<string | undefined>> =>
+      (await lintWithRule("layer-imports", [], code, filePath)).map((message) => message.messageId);
+
+    for (const filePath of ["src/probe.ts", "src/helpers/deep.ts", "tests/probe.test.ts"]) {
+      expect(await reports('import "./other.ts";\n', filePath), filePath).toEqual(["unplaced"]);
+    }
+    expect(await reports('import "../../store/x.ts";\n', "src/core/deep/x.ts")).toEqual(["forbidden"]);
+    expect(await reports('import "../x.ts";\nimport "./y.ts";\n', "src/core/deep/z.ts")).toEqual([]);
+    expect(await reports('import "../../../outside.ts";\n', "src/core/deep/x.ts")).toEqual(["forbidden"]);
+    expect(await reports('import "../core";\n', "src/pi/extension.ts")).toEqual(["forbidden"]);
+    expect(await reports('import "./a";\nimport "./b.d.ts";\n', "src/core/x.ts")).toEqual([]);
+
+    const [entry] = await lintWithRule("layer-imports", [], 'import "../index";\n', "src/pi/extension.ts");
+    expect(entry.message).toBe('src/pi/ may import only src/core/, src/store/, src/pi/ and @earendil-works/*, but "../index" points at src/index.ts.');
+    const [builtin] = await lintWithRule("layer-imports", [], 'import "node:os";\n', "src/store/x.ts");
+    expect(builtin.message).toBe('src/store/ may import only src/core/, src/store/, node:fs, node:fs/promises and node:path, but "node:os" points at a package.');
   });
 });
 
@@ -399,7 +531,7 @@ const allowedEntry = (overrides: Partial<AllowlistEntry> = {}): AllowlistEntry =
 });
 
 async function lintWithRule(
-  rule: "no-unlisted-comments" | "no-stacked-doc-blocks",
+  rule: "no-unlisted-comments" | "no-stacked-doc-blocks" | "layer-imports",
   options: unknown[],
   code: string,
   filePath = PROBE_FILE,
@@ -410,7 +542,7 @@ async function lintWithRule(
     overrideConfig: [
       {
         files: ["**/*.ts", "**/*.mjs"],
-        plugins: { local: { rules: { "no-unlisted-comments": noUnlistedComments, "no-stacked-doc-blocks": noStackedDocBlocks } } },
+        plugins: { local: { rules: { "layer-imports": layerImports, "no-unlisted-comments": noUnlistedComments, "no-stacked-doc-blocks": noStackedDocBlocks } } },
         rules: { [`local/${rule}`]: ["error", ...options] },
       },
     ],

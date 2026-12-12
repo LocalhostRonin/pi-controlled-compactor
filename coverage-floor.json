@@ -6,74 +6,114 @@
       "functions": { "uncovered": 5 }
     },
     "files": {
-      "src/compact-status.ts": {
+      "src/core/config.ts": {
+        "lines": { "uncovered": 7 },
+        "branches": { "uncovered": 25 },
+        "functions": { "uncovered": 0 }
+      },
+      "src/core/status-labels.ts": {
         "lines": { "uncovered": 0 },
         "branches": { "uncovered": 0 },
         "functions": { "uncovered": 0 }
       },
-      "src/config.ts": {
-        "lines": { "uncovered": 8 },
-        "branches": { "uncovered": 27 },
+      "src/core/summary.ts": {
+        "lines": { "uncovered": 4 },
+        "branches": { "uncovered": 9 },
         "functions": { "uncovered": 0 }
-      },
-      "src/diagnostic.ts": {
-        "lines": { "uncovered": 0 },
-        "branches": { "uncovered": 0 },
-        "functions": { "uncovered": 0 }
-      },
-      "src/idle-compact.ts": {
-        "lines": { "uncovered": 2 },
-        "branches": { "uncovered": 0 },
-        "functions": { "uncovered": 1 }
       },
       "src/index.ts": {
+        "lines": { "uncovered": 0 },
+        "branches": { "uncovered": 0 },
+        "functions": { "uncovered": 0 }
+      },
+      "src/pi/compact-status.ts": {
+        "lines": { "uncovered": 0 },
+        "branches": { "uncovered": 0 },
+        "functions": { "uncovered": 0 }
+      },
+      "src/pi/diagnostic.ts": {
+        "lines": { "uncovered": 0 },
+        "branches": { "uncovered": 0 },
+        "functions": { "uncovered": 0 }
+      },
+      "src/pi/extension.ts": {
         "lines": { "uncovered": 11 },
         "branches": { "uncovered": 15 },
         "functions": { "uncovered": 3 }
       },
-      "src/summary-adapter.ts": {
-        "lines": { "uncovered": 12 },
-        "branches": { "uncovered": 32 },
+      "src/pi/idle-compact.ts": {
+        "lines": { "uncovered": 2 },
+        "branches": { "uncovered": 0 },
         "functions": { "uncovered": 1 }
+      },
+      "src/pi/summary-adapter.ts": {
+        "lines": { "uncovered": 8 },
+        "branches": { "uncovered": 23 },
+        "functions": { "uncovered": 1 }
+      },
+      "src/store/config-files.ts": {
+        "lines": { "uncovered": 1 },
+        "branches": { "uncovered": 2 },
+        "functions": { "uncovered": 0 }
       }
     },
     "unmeasured": []
   },
   "node": {
     "overall": {
-      "lines": { "uncovered": 338 },
+      "lines": { "uncovered": 337 },
       "branches": { "uncovered": 74 },
       "functions": { "uncovered": 32 }
     },
     "files": {
-      "src/compact-status.ts": {
+      "src/core/config.ts": {
+        "lines": { "uncovered": 113 },
+        "branches": { "uncovered": 20 },
+        "functions": { "uncovered": 6 }
+      },
+      "src/core/status-labels.ts": {
+        "lines": { "uncovered": 0 },
+        "branches": { "uncovered": 2 },
+        "functions": { "uncovered": 0 }
+      },
+      "src/core/summary.ts": {
+        "lines": { "uncovered": 13 },
+        "branches": { "uncovered": 10 },
+        "functions": { "uncovered": 2 }
+      },
+      "src/index.ts": {
+        "lines": { "uncovered": 0 },
+        "branches": { "uncovered": 0 },
+        "functions": { "uncovered": 0 }
+      },
+      "src/pi/compact-status.ts": {
         "lines": { "uncovered": 3 },
-        "branches": { "uncovered": 3 },
+        "branches": { "uncovered": 1 },
         "functions": { "uncovered": 1 }
       },
-      "src/config.ts": {
-        "lines": { "uncovered": 149 },
-        "branches": { "uncovered": 22 },
-        "functions": { "uncovered": 9 }
-      },
-      "src/diagnostic.ts": {
+      "src/pi/diagnostic.ts": {
         "lines": { "uncovered": 3 },
         "branches": { "uncovered": 2 },
         "functions": { "uncovered": 0 }
       },
-      "src/idle-compact.ts": {
-        "lines": { "uncovered": 37 },
-        "branches": { "uncovered": 1 },
-        "functions": { "uncovered": 5 }
-      },
-      "src/index.ts": {
+      "src/pi/extension.ts": {
         "lines": { "uncovered": 98 },
         "branches": { "uncovered": 16 },
         "functions": { "uncovered": 14 }
       },
-      "src/summary-adapter.ts": {
-        "lines": { "uncovered": 48 },
-        "branches": { "uncovered": 30 },
+      "src/pi/idle-compact.ts": {
+        "lines": { "uncovered": 37 },
+        "branches": { "uncovered": 1 },
+        "functions": { "uncovered": 5 }
+      },
+      "src/pi/summary-adapter.ts": {
+        "lines": { "uncovered": 34 },
+        "branches": { "uncovered": 20 },
+        "functions": { "uncovered": 1 }
+      },
+      "src/store/config-files.ts": {
+        "lines": { "uncovered": 36 },
+        "branches": { "uncovered": 2 },
         "functions": { "uncovered": 3 }
       }
     },

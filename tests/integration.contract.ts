@@ -18,7 +18,7 @@ import type {
   SessionCompactEvent,
   SessionCompactFailedEvent,
 } from "@earendil-works/pi-coding-agent";
-import { getSessionProfile } from "../src/config.ts";
+import { getSessionProfile } from "../src/core/config.ts";
 import { registerControlledCompactor } from "../src/index.ts";
 
 function compactorExtension(paths: { cwd: string; agentDir: string }): InlineExtension {

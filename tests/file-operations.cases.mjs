@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { formatFileOperations } from "../src/summary-adapter.ts";
+import { formatFileOperations } from "../src/core/summary.ts";
 
 test("bounds a very long file list quickly", () => {
   const many = Array.from({ length: 20_000 }, (_, index) => `src/generated/file-${index}.ts`);

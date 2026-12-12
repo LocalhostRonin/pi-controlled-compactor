@@ -1,5 +1,5 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { IdleCompactOptions } from "./config.ts";
+import type { IdleCompactOptions } from "../core/config.ts";
 
 export interface IdleCompactSchedulerOptions {
   resolve(context: ExtensionContext): Promise<IdleCompactOptions | undefined>;

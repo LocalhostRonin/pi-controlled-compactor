@@ -15,6 +15,12 @@ const PROBE_FILE = "src/probe.ts";
 
 const OTHER_EXTENSION_PROBE_FILES = ["src/probe.mts", "src/probe.cts", "src/probe.tsx"];
 
+// A real file of each layer: typed lint serves an on-disk file from the repo's own project, so these do not count against the default project's 8.
+const CORE_FILE = "src/core/config.ts";
+const STORE_FILE = "src/store/config-files.ts";
+const PI_FILE = "src/pi/summary-adapter.ts";
+const ROOT_FILE = "src/index.ts";
+
 // The repo config, with type information for the in-memory fixtures served by the tsconfig's default project.
 const eslint = new ESLint({
   cwd: root,
@@ -39,6 +45,19 @@ function ruleIds(messages: ESLint.LintResult["messages"]): Array<string | null> 
   return messages.map((message) => message.ruleId);
 }
 
+async function expectBanned(code: string, filePath: string, ruleId: string, messageText: string): Promise<void> {
+  const messages = await lint(code, filePath);
+  expect(
+    messages.some((message) => message.ruleId === ruleId && message.message.includes(messageText)),
+    `${filePath}: ${code}${JSON.stringify(messages.map((message) => [message.ruleId, message.message]))}`,
+  ).toBe(true);
+}
+
+async function expectClear(code: string, filePath: string): Promise<void> {
+  const restricted = (await lint(code, filePath)).filter((message) => message.ruleId === "no-restricted-imports" || message.ruleId === "no-restricted-syntax");
+  expect(restricted.map((message) => message.message), `${filePath}: ${code}`).toEqual([]);
+}
+
 describe("repo lint rules", () => {
   it("bans every timer and deferral name in src", { timeout: LINT_TIMEOUT_MS }, async () => {
     const messages = await lint(
@@ -55,7 +74,7 @@ describe("repo lint rules", () => {
     );
     expect(ruleIds(messages)).toEqual(Array.from({ length: 5 }, () => "no-restricted-syntax"));
     expect(messages.map((message) => message.line)).toEqual([2, 3, 4, 5, 6]);
-    for (const message of messages) expect(message.message).toContain("src/idle-compact.ts");
+    for (const message of messages) expect(message.message).toContain("src/pi/idle-compact.ts");
   });
 
   it("bans the timers modules, dynamic imports of them, AbortSignal.timeout and module loaders in src", { timeout: LINT_TIMEOUT_MS }, async () => {
@@ -72,8 +91,8 @@ describe("repo lint rules", () => {
     }
   });
 
-  it("lets src/idle-compact.ts call setTimeout and nothing else that defers", { timeout: LINT_TIMEOUT_MS }, async () => {
-    const allowed = await lint("export function arm(): void {\n  setTimeout(() => undefined, 1);\n}\n", "src/idle-compact.ts");
+  it("lets src/pi/idle-compact.ts call setTimeout and nothing else that defers", { timeout: LINT_TIMEOUT_MS }, async () => {
+    const allowed = await lint("export function arm(): void {\n  setTimeout(() => undefined, 1);\n}\n", "src/pi/idle-compact.ts");
     expect(ruleIds(allowed)).toEqual([]);
 
     const banned = await lint(
@@ -87,12 +106,12 @@ describe("repo lint rules", () => {
         "}",
         "",
       ].join("\n"),
-      "src/idle-compact.ts",
+      "src/pi/idle-compact.ts",
     );
     expect(ruleIds(banned)).toEqual(Array.from({ length: 5 }, () => "no-restricted-syntax"));
   });
 
-  it("bans console in src, with console.error allowed only in src/diagnostic.ts", { timeout: LINT_TIMEOUT_MS }, async () => {
+  it("bans console in src, with console.error allowed only in src/pi/diagnostic.ts", { timeout: LINT_TIMEOUT_MS }, async () => {
     const code = 'export function report(): void {\n  console.error("x");\n  console.log("y");\n}\n';
     const inSrc = await lint(code);
     expect(inSrc.map((message) => [message.ruleId, message.line])).toEqual([
@@ -100,8 +119,14 @@ describe("repo lint rules", () => {
       ["no-console", 3],
     ]);
 
-    const inDiagnostic = await lint(code, "src/diagnostic.ts");
+    const inDiagnostic = await lint(code, "src/pi/diagnostic.ts");
     expect(inDiagnostic.map((message) => [message.ruleId, message.line])).toEqual([["no-console", 3]]);
+
+    const besideDiagnostic = await lint(code, "src/pi/extension.ts");
+    expect(besideDiagnostic.map((message) => [message.ruleId, message.line])).toEqual([
+      ["no-console", 2],
+      ["no-console", 3],
+    ]);
   });
 
   it("does not honor an inline eslint-disable and reports the directive", { timeout: LINT_TIMEOUT_MS }, async () => {
@@ -187,6 +212,163 @@ describe("repo lint rules", () => {
       "/* one */\n/* two */\nexport const a = 1;\n",
     ];
     for (const code of snippets) expect(ruleIds(await lint(code, "tests/probe.test.ts")), code).toEqual([]);
+  });
+
+  it("keeps Pi out of src/core, in every import and export form", { timeout: LINT_TIMEOUT_MS }, async () => {
+    const snippets = [
+      'import { getAgentDir } from "@earendil-works/pi-coding-agent";\nexport const dir = getAgentDir;\n',
+      'import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";\nexport type Api = ExtensionAPI;\n',
+      'import { type ExtensionAPI } from "@earendil-works/pi-coding-agent";\nexport type Api = ExtensionAPI;\n',
+      'export type { ExtensionAPI } from "@earendil-works/pi-coding-agent";\n',
+      'export { uuidv7 } from "@earendil-works/pi-ai";\n',
+      'export * from "@earendil-works/pi-ai";\n',
+    ];
+    for (const code of snippets) await expectBanned(code, CORE_FILE, "no-restricted-imports", "src/core/ is pure");
+  });
+
+  it("keeps src/core from importing src/store, src/pi or the entry file", { timeout: LINT_TIMEOUT_MS }, async () => {
+    for (const target of ["../store/config-files.ts", "../pi/extension.ts", "../index.ts"]) {
+      await expectBanned(`import { x } from "${target}";\nexport const y = x;\n`, CORE_FILE, "no-restricted-imports", "src/core/ is pure");
+      await expectBanned(`export { x } from "${target}";\n`, CORE_FILE, "no-restricted-imports", "src/core/ is pure");
+    }
+    await expectClear('import { isObject } from "./config.ts";\nexport const y = isObject;\n', CORE_FILE);
+  });
+
+  it("keeps node modules out of src/core, bare or prefixed", { timeout: LINT_TIMEOUT_MS }, async () => {
+    for (const module of ["node:path", "path", "node:fs", "node:os", "node:url"]) {
+      await expectBanned(`import { sep } from "${module}";\nexport const s = sep;\n`, CORE_FILE, "no-restricted-imports", "src/core/ is pure");
+    }
+  });
+
+  it("lets src/store import src/core, its own files, node:fs, node:fs/promises and node:path, and nothing else", { timeout: LINT_TIMEOUT_MS }, async () => {
+    const allowed = [
+      'import { isObject } from "../core/config.ts";\nexport const y = isObject;\n',
+      'import { constants } from "node:fs";\nexport const y = constants;\n',
+      'import { readFile } from "node:fs/promises";\nexport const y = readFile;\n',
+      'import { join } from "node:path";\nexport const y = join;\n',
+      'import { z } from "./other.ts";\nexport const y = z;\n',
+    ];
+    for (const code of allowed) await expectClear(code, STORE_FILE);
+
+    const banned = [
+      'import { x } from "../pi/extension.ts";\nexport const y = x;\n',
+      'import { x } from "../index.ts";\nexport const y = x;\n',
+      'import { getAgentDir } from "@earendil-works/pi-coding-agent";\nexport const y = getAgentDir;\n',
+      'import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";\nexport type Api = ExtensionAPI;\n',
+      'export * from "@earendil-works/pi-ai";\n',
+      'import { tmpdir } from "node:os";\nexport const y = tmpdir;\n',
+      'import { cpus } from "os";\nexport const y = cpus;\n',
+    ];
+    for (const code of banned) await expectBanned(code, STORE_FILE, "no-restricted-imports", "src/store/ imports");
+  });
+
+  it("bans the fs modules in every src file outside src/store, type and re-export forms included", { timeout: LINT_TIMEOUT_MS }, async () => {
+    const snippets = [
+      'import { readFile } from "node:fs/promises";\nexport const read = readFile;\n',
+      'import { readFile } from "fs/promises";\nexport const read = readFile;\n',
+      'import { readFileSync } from "node:fs";\nexport const read = readFileSync;\n',
+      'import { readFileSync } from "fs";\nexport const read = readFileSync;\n',
+      'import type { Stats } from "node:fs";\nexport type S = Stats;\n',
+      'export { readFile } from "node:fs/promises";\n',
+      'export * from "node:fs";\n',
+    ];
+    for (const filePath of [PI_FILE, PROBE_FILE]) {
+      for (const code of snippets) await expectBanned(code, filePath, "no-restricted-imports", "src/store/");
+    }
+    await expectBanned(snippets[0], CORE_FILE, "no-restricted-imports", "src/core/ is pure");
+    await expectBanned(snippets[0], ROOT_FILE, "no-restricted-imports", "src/index.ts only re-exports");
+  });
+
+  it("bans Pi in every src file outside src/pi, re-exports included, and allows it inside", { timeout: LINT_TIMEOUT_MS }, async () => {
+    const snippets = [
+      'import { getAgentDir } from "@earendil-works/pi-coding-agent";\nexport const dir = getAgentDir;\n',
+      'import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";\nexport type Api = ExtensionAPI;\n',
+      'export * from "@earendil-works/pi-coding-agent";\n',
+      'export { uuidv7 } from "@earendil-works/pi-ai";\n',
+    ];
+    for (const code of snippets) {
+      await expectBanned(code, PROBE_FILE, "no-restricted-imports", "imported only under src/pi/");
+      await expectBanned(code, STORE_FILE, "no-restricted-imports", "src/store/ imports");
+      await expectBanned(code, ROOT_FILE, "no-restricted-imports", "src/index.ts only re-exports");
+      await expectClear(code, PI_FILE);
+    }
+  });
+
+  it("bans import() and typeof import() in src, whatever they name", { timeout: LINT_TIMEOUT_MS }, async () => {
+    const snippets = [
+      'export const load = async () => import("@earendil-works/pi-ai");\n',
+      'export const load = async () => import("./other.ts");\n',
+      'export const load = async (name: string) => import(name);\n',
+      'export type Ai = typeof import("@earendil-works/pi-ai");\n',
+      'export type Uuid = import("@earendil-works/pi-ai").ThinkingLevel;\n',
+    ];
+    for (const filePath of [CORE_FILE, STORE_FILE, PI_FILE, ROOT_FILE, PROBE_FILE]) {
+      for (const code of snippets) await expectBanned(code, filePath, "no-restricted-syntax", "Imports are static");
+    }
+  });
+
+  it("bans a module name handed to a call, outside the layer that may import it", { timeout: LINT_TIMEOUT_MS }, async () => {
+    const fsCalls = ['export const m = load("node:fs/promises");\n', "export const m = load(`fs`);\n", 'export const m = import.meta.resolve("node:fs");\n'];
+    const piCalls = ['export const m = load("@earendil-works/pi-ai");\n', 'export const m = import.meta.resolve("@earendil-works/pi-coding-agent");\n'];
+    for (const code of fsCalls) {
+      await expectBanned(code, PI_FILE, "no-restricted-syntax", "src/store/");
+      await expectBanned(code, CORE_FILE, "no-restricted-syntax", "src/store/");
+      expect(ruleIds(await lint(code, STORE_FILE)), code).not.toContain("no-restricted-syntax");
+    }
+    for (const code of piCalls) {
+      await expectBanned(code, STORE_FILE, "no-restricted-syntax", "src/pi/");
+      await expectBanned(code, CORE_FILE, "no-restricted-syntax", "src/pi/");
+      expect(ruleIds(await lint(code, PI_FILE)), code).not.toContain("no-restricted-syntax");
+    }
+  });
+
+  it("keeps the timer ban in every layer, whatever the layer allows", { timeout: LINT_TIMEOUT_MS }, async () => {
+    for (const filePath of [CORE_FILE, STORE_FILE, PI_FILE, "src/pi/diagnostic.ts", ROOT_FILE, PROBE_FILE]) {
+      await expectBanned("export function arm(): void {\n  setTimeout(() => undefined, 1);\n}\n", filePath, "no-restricted-syntax", "src/pi/idle-compact.ts");
+      await expectBanned("export function arm(): void {\n  setInterval(() => undefined, 1);\n}\n", filePath, "no-restricted-syntax", "src/pi/idle-compact.ts");
+      await expectBanned('import { setTimeout as sleep } from "node:timers/promises";\nexport const wait = sleep;\n', filePath, "no-restricted-imports", "src/pi/idle-compact.ts");
+      await expectBanned('export const timers = load("node:timers");\n', filePath, "no-restricted-syntax", "src/pi/idle-compact.ts");
+    }
+  });
+
+  it("lets src/index.ts re-export from ./pi and ./core and import nothing else", { timeout: LINT_TIMEOUT_MS }, async () => {
+    await expectClear('export { default } from "./pi/extension.ts";\nexport type { CompactProfile } from "./core/config.ts";\n', ROOT_FILE);
+    for (const code of [
+      'export * from "./other.ts";\n',
+      'export * from "../outside.ts";\n',
+      'export { readFile } from "node:fs/promises";\n',
+      'export * from "@earendil-works/pi-ai";\n',
+      'export * from "some-package";\n',
+      'import { x } from "./store/config-files.ts";\nexport const y = x;\n',
+    ]) await expectBanned(code, ROOT_FILE, "no-restricted-imports", "src/index.ts only re-exports");
+  });
+
+  it("bans an import path that steps up in the middle, so a layer cannot be reached around its rule", { timeout: LINT_TIMEOUT_MS }, async () => {
+    const cases: Array<[string, string]> = [
+      [CORE_FILE, "./../store/config-files.ts"],
+      [STORE_FILE, "../core/../pi/extension.ts"],
+      [ROOT_FILE, "./pi/../store/config-files.ts"],
+      [PI_FILE, "../pi/../index.ts"],
+    ];
+    for (const [filePath, target] of cases) {
+      await expectBanned(`import { x } from "${target}";\nexport const y = x;\n`, filePath, "no-restricted-imports", "may not step up");
+      await expectBanned(`export * from "${target}";\n`, filePath, "no-restricted-imports", "may not step up");
+    }
+  });
+
+  it("keeps src/pi from importing the entry file and lets it import core, store and Pi", { timeout: LINT_TIMEOUT_MS }, async () => {
+    await expectBanned('import { x } from "../index.ts";\nexport const y = x;\n', PI_FILE, "no-restricted-imports", "must not import src/index.ts");
+    await expectBanned('export { x } from "../index.ts";\n', PI_FILE, "no-restricted-imports", "must not import src/index.ts");
+    await expectClear(
+      [
+        'import { getAgentDir } from "@earendil-works/pi-coding-agent";',
+        'import { isObject } from "../core/config.ts";',
+        'import { loadProfileConfig } from "../store/config-files.ts";',
+        "export const y = [getAgentDir, isObject, loadProfileConfig];",
+        "",
+      ].join("\n"),
+      PI_FILE,
+    );
   });
 });
 

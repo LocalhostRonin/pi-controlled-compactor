@@ -4,13 +4,13 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   getSessionProfile,
-  loadProfileConfig,
   parseConfigFile,
   resolveIdleCompact,
   resolveProfile,
   SESSION_PROFILE_ENTRY,
   type LoadedProfileConfig,
-} from "../src/config.ts";
+} from "../src/core/config.ts";
+import { loadProfileConfig } from "../src/store/config-files.ts";
 
 const emptyConfig: LoadedProfileConfig = { user: {}, project: {} };
 

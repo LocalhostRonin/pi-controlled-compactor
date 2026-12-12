@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { SessionManager, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerControlledCompactor } from "../src/index.ts";
-import { SESSION_PROFILE_ENTRY } from "../src/config.ts";
+import { SESSION_PROFILE_ENTRY } from "../src/core/config.ts";
 
 type ExtensionMode = ExtensionContext["mode"];
 type RegisteredCommand = { handler: (args: string, ctx: never) => Promise<void> };

@@ -9,7 +9,6 @@ import type {
 import type { CompactProfile } from "./config.ts";
 
 type CompactResponse = Awaited<ReturnType<ExtensionContext["modelRegistry"]["complete"]>>;
-type CompactUsage = CompactResponse["usage"];
 
 /** Request passed across the compact-only whole-summary replacement seam. */
 export interface CustomSummaryRequest {
@@ -19,8 +18,18 @@ export interface CustomSummaryRequest {
   profile: CompactProfile;
 }
 
+export type PromptProfile = CompactProfile & { prompt: string };
+
+export interface PromptSummaryRequest extends CustomSummaryRequest {
+  profile: PromptProfile;
+}
+
+export function hasPrompt(profile: CompactProfile): profile is PromptProfile {
+  return Boolean(profile.prompt);
+}
+
 export interface CompactSummaryAdapter {
-  summarize(request: CustomSummaryRequest): Promise<CompactionResult>;
+  summarize(request: PromptSummaryRequest): Promise<CompactionResult>;
 }
 
 export class CompactInputBudgetError extends Error {
@@ -277,7 +286,7 @@ export const promptSummaryAdapter: CompactSummaryAdapter = {
     const prep = event.preparation;
     const conversation = serializeConversation(convertToLlm(prep.messagesToSummarize));
     const turnPrefix = serializeConversation(convertToLlm(prep.turnPrefixMessages));
-    const prompt = renderPrompt(profile.prompt!, {
+    const prompt = renderPrompt(profile.prompt, {
       conversation,
       previousSummary: prep.previousSummary ?? "",
       turnPrefix,

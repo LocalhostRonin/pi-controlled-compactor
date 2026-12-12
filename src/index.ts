@@ -19,8 +19,9 @@ import {
 import type { CompactProfile, IdleCompactConfig } from "./config.ts";
 import { compactStatusLabel, createCompactStatusTracker } from "./compact-status.ts";
 import { createIdleCompactScheduler } from "./idle-compact.ts";
-import { CompactInputBudgetError, promptSummaryAdapter, summarizeWithPiPrompt } from "./summary-adapter.ts";
-import type { CompactSummaryAdapter, CustomSummaryRequest } from "./summary-adapter.ts";
+import { reportConfiguredFailure } from "./diagnostic.ts";
+import { CompactInputBudgetError, hasPrompt, promptSummaryAdapter, summarizeWithPiPrompt } from "./summary-adapter.ts";
+import type { CompactSummaryAdapter, PromptSummaryRequest } from "./summary-adapter.ts";
 
 export type { CompactProfile, CompactThinkingLevel, IdleCompactConfig, IdleCompactOptions, ProfileConfigFile } from "./config.ts";
 
@@ -78,15 +79,6 @@ function configErrorMessage(error: unknown): string {
   return message.trim() ? message.trim().replace(/\.$/, "") : "unknown configuration error";
 }
 
-function reportConfiguredFailure(context: ExtensionContext, message: string, level: "error" | "warning" | "info" = "error"): void {
-  try {
-    if (context.hasUI) context.ui.notify(message, level);
-    else console.error(`[pi-controlled-compactor] ${message}`);
-  } catch {
-    // Diagnostics must not turn a fail-closed cancellation into an implicit native fallback.
-  }
-}
-
 async function runConfiguredSummary(
   event: SessionBeforeCompactEvent,
   context: ExtensionContext,
@@ -94,9 +86,9 @@ async function runConfiguredSummary(
   adapter: CompactSummaryAdapter,
 ): Promise<Awaited<ReturnType<typeof summarizeWithPiPrompt>>> {
   let result: Awaited<ReturnType<typeof summarizeWithPiPrompt>>;
-  if (profile.prompt) {
+  if (hasPrompt(profile)) {
     const model = chooseModel(profile, context);
-    const request: CustomSummaryRequest = { event, context, model, profile };
+    const request: PromptSummaryRequest = { event, context, model, profile };
     result = await adapter.summarize(request);
   } else {
     const model = chooseModel(profile, context);
@@ -157,7 +149,8 @@ function describeGlobalIdle(config: IdleCompactConfig | undefined): string {
 
 /** `/compact-idle [on [minutes]|off|status]`: the global (user default) idle setting plus this session's effective one. */
 async function idleCommand(args: string, context: ExtensionCommandContext, agentDir: string): Promise<void> {
-  const [action = "status", minutesArg, ...rest] = args.trim().split(/\s+/).filter(Boolean);
+  const words: Array<string | undefined> = args.trim().split(/\s+/).filter(Boolean);
+  const [action = "status", minutesArg, ...rest] = words;
   const usage = "Usage: /compact-idle [on [minutes]|off|status]";
   try {
     if (rest.length > 0 || (action !== "on" && minutesArg !== undefined)) {

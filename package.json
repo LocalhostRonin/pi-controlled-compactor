@@ -42,13 +42,14 @@
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
+    "lint": "eslint . --max-warnings 0",
     "test": "vitest run",
     "test:cases": "node --experimental-strip-types --test tests/*.cases.mjs",
     "test:contract": "node --experimental-strip-types --test tests/*.contract.ts",
     "test:package": "node scripts/package-smoke.mjs",
     "test:e2e": "node scripts/e2e-tmux.mjs",
     "check": "npm run typecheck && npm test && npm run test:cases && npm run test:contract",
-    "prepublishOnly": "npm run check && npm run build && npm run test:package"
+    "prepublishOnly": "npm run lint && npm run check && npm run build && npm run test:package"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
@@ -65,8 +66,11 @@
   "devDependencies": {
     "@earendil-works/pi-ai": "^1.8.0",
     "@earendil-works/pi-coding-agent": "^1.8.0",
+    "@eslint/js": "10.0.1",
     "@types/node": "22.19.19",
+    "eslint": "10.16.0",
     "typescript": "5.9.3",
+    "typescript-eslint": "8.74.0",
     "vitest": "4.1.9"
   },
   "private": true

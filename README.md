@@ -311,6 +311,7 @@ modes are not affected.
 
 ```bash
 npm install
+npm run lint             # ESLint, type-aware on src
 npm run check            # typecheck, unit, cases and Pi SDK contract tests (offline)
 npm run build            # dist/
 npm run test:package     # pack, leak scan, clean install, load with plain Node

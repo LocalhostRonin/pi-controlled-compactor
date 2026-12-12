@@ -7,6 +7,7 @@ import { registerControlledCompactor } from "../src/index.ts";
 import { SESSION_PROFILE_ENTRY } from "../src/config.ts";
 
 type ExtensionMode = ExtensionContext["mode"];
+type RegisteredCommand = { handler: (args: string, ctx: never) => Promise<void> };
 
 const cleanups: Array<() => Promise<void>> = [];
 
@@ -127,21 +128,20 @@ async function fixture(options: { projectTrusted?: boolean; mode?: ExtensionMode
   } as unknown as ExtensionContext;
 
   let beforeCompact: ((ev: unknown, ctx: unknown) => unknown) | undefined;
-  let command: { handler: (args: string, ctx: never) => Promise<void> } | undefined;
   const handlers = new Map<string, (ev: unknown, ctx: unknown) => unknown>();
   const appendedEntries: Array<{ customType: string; data: unknown }> = [];
-  const commands = new Map<string, NonNullable<typeof command>>();
+  const commands = new Map<string, RegisteredCommand>();
   const api = {
     on: vi.fn((name: string, handler: (ev: unknown, ctx: unknown) => unknown) => {
       handlers.set(name, handler);
       if (name === "session_before_compact") beforeCompact = handler;
       return () => undefined;
     }),
-    registerCommand: vi.fn((name: string, registered: typeof command) => { commands.set(name, registered!); }),
+    registerCommand: vi.fn((name: string, registered: RegisteredCommand) => { commands.set(name, registered); }),
     appendEntry: vi.fn((customType: string, data: unknown) => appendedEntries.push({ customType, data })),
   } as unknown as ExtensionAPI;
   registerControlledCompactor(api, undefined, { agentDir });
-  command = commands.get("compact-profile");
+  const command = commands.get("compact-profile");
   if (!beforeCompact || !command) throw new Error("Extension did not register its compact hook and command");
 
   return {

@@ -27,6 +27,8 @@ jobs:
           node-version: ${{ matrix.node }}
       - name: Install exact dependency graph without install scripts
         run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Lint
+        run: npm run lint
       - name: Typecheck
         run: npm run typecheck
       - name: Unit tests (offline extension, config, status)

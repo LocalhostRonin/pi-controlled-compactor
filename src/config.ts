@@ -56,8 +56,8 @@ export interface LoadedProfileConfig {
 }
 
 export type SessionProfileEntry = {
-  type: "custom";
-  customType: string;
+  type: string;
+  customType?: string;
   data?: unknown;
 };
 
@@ -94,7 +94,7 @@ function parseProfile(value: unknown, where: string): CompactProfile {
       throw new Error(`${where}.prompt must be a non-empty string`);
     }
     for (const match of value.prompt.matchAll(/\{\{([^{}]+)\}\}/g)) {
-      if (!PROMPT_PLACEHOLDERS.includes(match[1]!)) {
+      if (!PROMPT_PLACEHOLDERS.includes(match[1])) {
         throw new Error(`${where}.prompt has unsupported placeholder {{${match[1]}}}; use ${PROMPT_PLACEHOLDERS.map((key) => `{{${key}}}`).join(", ")}`);
       }
     }
@@ -167,6 +167,7 @@ function parseProfileMap(value: unknown, where: string): Record<string, CompactP
 
 export function parseConfigFile(text: string, source: string): ProfileConfigFile {
   let raw: unknown;
+  let jsonLocation: string | undefined;
   try {
     raw = JSON.parse(text);
   } catch (error) {
@@ -174,14 +175,14 @@ export function parseConfigFile(text: string, source: string): ProfileConfigFile
     const message = error instanceof Error ? error.message : "";
     const position = /\bposition (\d+)/.exec(message);
     const atEnd = /end of JSON input/i.test(message);
-    let location = "";
+    jsonLocation = "";
     if (position || atEnd) {
       const offset = position ? Math.min(Number(position[1]), text.length) : text.length;
       const before = text.slice(0, offset).split("\n");
-      location = ` (line ${before.length}, column ${before.at(-1)!.length + 1})`;
+      jsonLocation = ` (line ${before.length}, column ${before[before.length - 1].length + 1})`;
     }
-    throw new Error(`${source} is not valid JSON${location}`);
   }
+  if (jsonLocation !== undefined) throw new Error(`${source} is not valid JSON${jsonLocation}`);
   if (!isObject(raw)) throw new Error(`${source} must contain a JSON object`);
   for (const key of Object.keys(raw)) {
     if (key !== "default" && key !== "models" && key !== "profiles") {
@@ -212,9 +213,9 @@ async function readConfig(path: string): Promise<ProfileConfigFile> {
 export async function updateUserIdleDefault(
   agentDir: string,
   update: (current: IdleCompactConfig | undefined) => IdleCompactConfig,
-): Promise<IdleCompactConfig> {
+): Promise<void> {
   const path = join(agentDir, CONFIG_FILE_NAME);
-  let raw: Record<string, unknown> = {};
+  let raw: Record<string, unknown>;
   let mode = 0o600;
   try {
     const text = await readFile(path, "utf8");
@@ -228,13 +229,12 @@ export async function updateUserIdleDefault(
     raw = { default: { idleCompact: update(undefined) } };
   }
   const text = `${JSON.stringify(raw, null, 2)}\n`;
-  const written = parseConfigFile(text, path).default!.idleCompact!;
+  parseConfigFile(text, path);
   await mkdir(agentDir, { recursive: true });
   const temporary = `${path}.${process.pid}.tmp`;
   await writeFile(temporary, text, { encoding: "utf8", mode });
   await chmod(temporary, mode);
   await rename(temporary, path);
-  return written;
 }
 
 /** Where the effective idle setting for a session comes from, for status reports. */
@@ -250,8 +250,8 @@ export function describeIdleSource(
     }
   }
   const layers: Array<[string, CompactProfile | undefined]> = [
-    [`project models.${activeChatModel}`, activeChatModel ? config.project.models?.[activeChatModel] : undefined],
-    [`models.${activeChatModel}`, activeChatModel ? config.user.models?.[activeChatModel] : undefined],
+    [`project models.${String(activeChatModel)}`, activeChatModel ? config.project.models?.[activeChatModel] : undefined],
+    [`models.${String(activeChatModel)}`, activeChatModel ? config.user.models?.[activeChatModel] : undefined],
     ["project default", config.project.default],
   ];
   for (const [name, layer] of layers) {

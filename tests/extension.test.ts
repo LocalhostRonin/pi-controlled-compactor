@@ -940,6 +940,37 @@ describe("compact activity status", () => {
   });
 });
 
+describe("the port a custom summarizer receives", () => {
+  it("has the three members the summarizer uses and no compact, and calling them leaves pi's compact alone", async () => {
+    const fx = await fixture();
+    await writeProjectConfig(fx.cwd, { default: { prompt: "summarize {{conversation}}" } });
+    const compact = vi.fn();
+    Object.assign(fx.context, { compact });
+    let received: { session: Record<string, unknown>; model: unknown } | undefined;
+    const handlers = new Map<string, (ev: unknown, ctx: unknown) => unknown>();
+    const api = {
+      on: vi.fn((name: string, handler: (ev: unknown, ctx: unknown) => unknown) => { handlers.set(name, handler); return () => undefined; }),
+      registerCommand: vi.fn(),
+      appendEntry: vi.fn(),
+    } as unknown as ExtensionAPI;
+    const summarize = async (request: unknown) => {
+      received = request as typeof received;
+      return { summary: "custom summary", firstKeptEntryId: "keep-1", tokensBefore: 128 };
+    };
+    registerControlledCompactor(api, { summarize }, { agentDir: fx.agentDir });
+
+    const result = await handlers.get("session_before_compact")!(event(), fx.context) as { compaction: { summary: string } };
+    expect(result.compaction.summary).toBe("custom summary");
+    expect(received?.model).toBe(fx.chatModel);
+    const session = received!.session;
+    expect(Object.keys(session).sort()).toEqual(["complete", "streamSimple", "thinkingLevel"]);
+    expect("compact" in session).toBe(false);
+    expect(Object.getPrototypeOf(session)).toBe(Object.prototype);
+    for (const member of Object.values(session)) await (member as (...args: unknown[]) => unknown)(fx.chatModel, {}, {});
+    expect(compact).not.toHaveBeenCalled();
+  });
+});
+
 describe("idle compaction after the prompt cache goes cold", () => {
   afterEach(() => vi.useRealTimers());
 
@@ -1007,6 +1038,23 @@ describe("idle compaction after the prompt cache goes cold", () => {
       expect(fx.compact, JSON.stringify(options)).not.toHaveBeenCalled();
       vi.useRealTimers();
     }
+  });
+
+  it("reaches pi's compact only through the idle timer: no other handler or command calls it", async () => {
+    const fx = await idleFixture();
+    await writeUserConfig(fx.agentDir, { default: { idleCompact: { afterIdleMinutes: 5 } } });
+    for (const name of ["session_compact", "session_compact_failed", "session_shutdown", "agent_start", "input", "model_select"]) {
+      fx.handler(name)({ type: name }, fx.context);
+    }
+    await fx.beforeCompact(event(), fx.context);
+    for (const args of ["native", "reset"]) await fx.command.handler(args, fx.context as never);
+    for (const args of ["status", "on 5", "off", "on 5"]) await fx.commands.get("compact-idle")!.handler(args, fx.context as never);
+    vi.advanceTimersByTime(24 * 60 * 60_000);
+    expect(fx.compact).not.toHaveBeenCalled();
+
+    await fx.endRun();
+    vi.advanceTimersByTime(5 * 60_000);
+    expect(fx.compact).toHaveBeenCalledTimes(1);
   });
 
   it("reports a real idle compaction failure but not a fail-closed cancellation", async () => {

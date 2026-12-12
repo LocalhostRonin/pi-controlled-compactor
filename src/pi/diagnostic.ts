@@ -1,8 +1,13 @@
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+export type ReportLevel = "error" | "warning" | "info";
 
-export function reportConfiguredFailure(context: ExtensionContext, message: string, level: "error" | "warning" | "info" = "error"): void {
+export interface ReportPort {
+  hasUI(): boolean;
+  notify(message: string, level: ReportLevel): void;
+}
+
+export function reportConfiguredFailure(port: ReportPort, message: string, level: ReportLevel = "error"): void {
   try {
-    if (context.hasUI) context.ui.notify(message, level);
+    if (port.hasUI()) port.notify(message, level);
     else console.error(`[pi-controlled-compactor] ${message}`);
   } catch {
     return;

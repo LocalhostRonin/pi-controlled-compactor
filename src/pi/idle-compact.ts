@@ -1,22 +1,42 @@
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { IdleCompactOptions } from "../core/config.ts";
+import type { RunMode } from "./compact-status.ts";
 
-export interface IdleCompactSchedulerOptions {
-  resolve(context: ExtensionContext): Promise<IdleCompactOptions | undefined>;
-  report(context: ExtensionContext, message: string, level: "info" | "warning"): void;
+export interface IdlePort {
+  mode(): RunMode;
+  isIdle(): boolean;
+  hasPendingMessages(): boolean;
+  getContextUsage(): { readonly tokens: number | null } | undefined;
+}
+
+export interface CompactRequest {
+  onComplete(): void;
+  onError(error: Error): void;
+}
+
+export type CompactCapability = (request: CompactRequest) => void;
+
+export interface IdleCompactSchedulerOptions<Session extends IdlePort> {
+  resolve(session: Session): Promise<IdleCompactOptions | undefined>;
+  report(session: Session, message: string, level: "info" | "warning"): void;
+}
+
+export interface IdleCompactScheduler<Session extends IdlePort> {
+  schedule(session: Session, requestCompaction: CompactCapability): Promise<void>;
+  cancel(): void;
+  consumeIdleTrigger(): boolean;
 }
 
 const MAX_REPORTED_ERROR_CHARS = 300;
 
 const isFailClosedCancellation = (error: Error): boolean => /cancel/i.test(error.message);
 
-const exitsAfterItsPrompt = (context: ExtensionContext): boolean => context.mode === "print" || context.mode === "json";
+const exitsAfterItsPrompt = (session: IdlePort): boolean => session.mode() === "print" || session.mode() === "json";
 
 const unrefSoProcessCanExit = (timer: ReturnType<typeof setTimeout>): void => {
   (timer as { unref?: () => void }).unref?.();
 };
 
-export function createIdleCompactScheduler(options: IdleCompactSchedulerOptions) {
+export function createIdleCompactScheduler<Session extends IdlePort>(options: IdleCompactSchedulerOptions<Session>): IdleCompactScheduler<Session> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let generation = 0;
   let pendingIdleCompact = false;
@@ -27,26 +47,26 @@ export function createIdleCompactScheduler(options: IdleCompactSchedulerOptions)
     timer = undefined;
   };
 
-  const fire = (context: ExtensionContext, policy: IdleCompactOptions): void => {
+  const fire = (session: Session, requestCompaction: CompactCapability, policy: IdleCompactOptions): void => {
     timer = undefined;
     try {
-      if (!context.isIdle() || context.hasPendingMessages()) return;
-      const usage = context.getContextUsage();
+      if (!session.isIdle() || session.hasPendingMessages()) return;
+      const usage = session.getContextUsage();
       if (!usage || usage.tokens === null || usage.tokens < policy.minContextTokens) return;
       pendingIdleCompact = true;
       options.report(
-        context,
+        session,
         `Idle for ${policy.afterIdleMinutes} min; the prompt cache is likely cold. Compacting ${usage.tokens} context tokens before the next turn.`,
         "info",
       );
-      context.compact({
+      requestCompaction({
         onComplete: () => {
           pendingIdleCompact = false;
         },
         onError: (error) => {
           pendingIdleCompact = false;
           if (isFailClosedCancellation(error)) return;
-          options.report(context, `Idle compaction failed: ${error.message.slice(0, MAX_REPORTED_ERROR_CHARS)}`, "warning");
+          options.report(session, `Idle compaction failed: ${error.message.slice(0, MAX_REPORTED_ERROR_CHARS)}`, "warning");
         },
       });
     } catch {
@@ -55,18 +75,18 @@ export function createIdleCompactScheduler(options: IdleCompactSchedulerOptions)
   };
 
   return {
-    async schedule(context: ExtensionContext): Promise<void> {
+    async schedule(session: Session, requestCompaction: CompactCapability): Promise<void> {
       cancel();
       const scheduled = generation;
       let policy: IdleCompactOptions | undefined;
       try {
-        if (exitsAfterItsPrompt(context)) return;
-        policy = await options.resolve(context);
+        if (exitsAfterItsPrompt(session)) return;
+        policy = await options.resolve(session);
       } catch {
         return;
       }
       if (!policy || scheduled !== generation) return;
-      timer = setTimeout(() => fire(context, policy), policy.afterIdleMinutes * 60_000);
+      timer = setTimeout(() => fire(session, requestCompaction, policy), policy.afterIdleMinutes * 60_000);
       unrefSoProcessCanExit(timer);
     },
     cancel,
@@ -77,5 +97,3 @@ export function createIdleCompactScheduler(options: IdleCompactSchedulerOptions)
     },
   };
 }
-
-export type IdleCompactScheduler = ReturnType<typeof createIdleCompactScheduler>;

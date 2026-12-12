@@ -7,6 +7,7 @@ import bannedMembers from "../lint/banned-members.mjs";
 import layerImports from "../lint/layer-imports.mjs";
 import noStackedDocBlocks from "../lint/no-stacked-doc-blocks.mjs";
 import noUnlistedComments from "../lint/no-unlisted-comments.mjs";
+import { PI_ALLOWED_IMPORTS, PI_REGISTRARS } from "../lint/pi-surface.mjs";
 
 // Typed lint has a cold start (the TypeScript program is built on the first file), so each test gets a long timeout.
 const LINT_TIMEOUT_MS = 30_000;
@@ -24,14 +25,15 @@ const STORE_FILE = "src/store/config-files.ts";
 const PI_FILE = "src/pi/summary-adapter.ts";
 const ROOT_FILE = "src/index.ts";
 
-// The one file allowed to trigger a compaction (and to call setTimeout); an on-disk file, so it does not count against the default project's 8 either.
-const OWNER_FILE = "src/pi/idle-compact.ts";
-const EXTENSION_FILE = "src/pi/extension.ts";
+// The one file allowed to call setTimeout, and the adapter: the one file that registers with pi, names its raw contexts and calls its compact member. On-disk files, so they do not count against the default project's 8 either.
+const TIMER_OWNER_FILE = "src/pi/idle-compact.ts";
+const ADAPTER_FILE = "src/pi/extension.ts";
 const DIAGNOSTIC_FILE = "src/pi/diagnostic.ts";
-const LAYER_FILES = [CORE_FILE, STORE_FILE, PI_FILE, DIAGNOSTIC_FILE, OWNER_FILE, ROOT_FILE, PROBE_FILE];
+const LAYER_FILES = [CORE_FILE, STORE_FILE, PI_FILE, DIAGNOSTIC_FILE, TIMER_OWNER_FILE, ADAPTER_FILE, ROOT_FILE, PROBE_FILE];
 
 const LAYER_RULE = "local/layer-imports";
 const MEMBERS_RULE = "local/banned-members";
+const PI_IMPORTS_RULE = "local/pi-imports";
 const GLOBALS_RULE = "no-restricted-globals";
 const SYNTAX_RULE = "no-restricted-syntax";
 
@@ -67,7 +69,7 @@ async function expectBanned(code: string, filePath: string, ruleId: string, mess
   ).toBe(true);
 }
 
-const BAN_RULES = new Set(["no-restricted-imports", SYNTAX_RULE, GLOBALS_RULE, MEMBERS_RULE, LAYER_RULE]);
+const BAN_RULES = new Set(["no-restricted-imports", SYNTAX_RULE, GLOBALS_RULE, MEMBERS_RULE, LAYER_RULE, PI_IMPORTS_RULE]);
 
 async function expectClear(code: string, filePath: string): Promise<void> {
   const restricted = (await lint(code, filePath)).filter((message) => message.ruleId !== null && BAN_RULES.has(message.ruleId));
@@ -132,7 +134,11 @@ function importForms(specifier: string, tag: string): string[] {
   return forms.map((form, index) => form(`${tag}${index}`));
 }
 
-const COMPACTION_MESSAGE = "Only src/pi/idle-compact.ts triggers a compaction.";
+const COMPACTION_MESSAGE = "Only src/pi/extension.ts, the adapter, calls pi's compact member.";
+const REGISTRAR_MESSAGE = "Only src/pi/extension.ts, the adapter, registers with pi";
+const PI_IMPORT_MESSAGE = "Outside src/pi/extension.ts, import from @earendil-works/* only the names listed in lint/pi-surface.mjs";
+const PROCESS_MESSAGE = "process is read only under src/store/";
+const ADAPTER_IMPORT_MESSAGE = "it is the adapter, the one file that registers with pi";
 const REDECLARED_MESSAGE = "Do not re-declare pi's compaction trigger";
 const TIMER_MESSAGE = "Timers live only in the idle scheduler, src/pi/idle-compact.ts.";
 const LOADER_MESSAGE = "Imports are static: loading a module by name";
@@ -247,6 +253,9 @@ const COMPACTION_UNTOUCHED = [
 
 const block = (code: string): string => `{ ${code} }`;
 
+const withoutProcessGlobal = (messages: ESLint.LintResult["messages"]): ESLint.LintResult["messages"] =>
+  messages.filter((message) => !(message.ruleId === GLOBALS_RULE && message.message.includes(PROCESS_MESSAGE)));
+
 const HATCH_HEADER = ["export {};"];
 
 const HATCHES: BanCase[] = [
@@ -333,20 +342,71 @@ const MAPPED_RENAMES: BanCase[] = [
   },
 ];
 
+const REGISTRAR_HEADER = [
+  'import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";',
+  "declare const pi: ExtensionAPI;",
+];
+
+const REGISTRARS: BanCase[] = PI_REGISTRARS.flatMap((name) => [
+  { code: `void pi.${name};`, ruleId: MEMBERS_RULE, message: REGISTRAR_MESSAGE },
+  { code: `void pi["${name}"];`, ruleId: MEMBERS_RULE, message: REGISTRAR_MESSAGE },
+  { code: `const { ${name} } = pi; void ${name};`, ruleId: MEMBERS_RULE, message: REGISTRAR_MESSAGE },
+  { code: `const { "${name}": renamed } = pi; void renamed;`, ruleId: MEMBERS_RULE, message: REGISTRAR_MESSAGE },
+  { code: `const register = pi.${name}; void register;`, ruleId: MEMBERS_RULE, message: REGISTRAR_MESSAGE },
+].map((banCase) => ({ ...banCase, code: block(banCase.code) })));
+
+const PROCESS_VALUES: BanCase[] = [
+  "const read = (q: { report: NodeJS.ProcessReport }) => q.report; void read(process);",
+  "void process;",
+  "void process.pid;",
+  "const alias = process; void alias;",
+  "const { pid } = process; void pid;",
+  "void [process];",
+  "void { holder: process };",
+  "void { ...process };",
+  "const call = (value: unknown): void => void value; call(process);",
+].map((code) => ({ code: block(code), ruleId: GLOBALS_RULE, message: PROCESS_MESSAGE }));
+
+const PROCESS_TYPES = [
+  "export type Running = typeof process;",
+  "export const pid = (proc: NodeJS.Process): number => proc.pid;",
+  "export const own = { process: 1 };",
+  "export const local = (process: number): number => process;",
+];
+
+// The laundering repros of the earlier gate rounds, each handing pi's raw context to code that reads its compact member by a name the member bans cannot see.
+const LAUNDERING_REPROS: Array<[string, string]> = [
+  ["r1 esc01: spread into a Record", 'export function esc01(ctx: ExtensionContext) {\n  const r: Record<string, unknown> = { ...ctx };\n  const f = r["compact"];\n  if (typeof f === "function") f.call(ctx);\n}'],
+  ["r1 esc03: Readonly assigned to a Record", "export function esc03(ctx: Readonly<ExtensionContext>) {\n  const r: Record<string, unknown> = ctx;\n  const f = r.compact;\n  if (typeof f === \"function\") f.call(ctx);\n}"],
+  ["r1 esc06: entries of a spread Record", 'export function esc06(ctx: ExtensionContext) {\n  const r: Record<string, unknown> = { ...ctx };\n  Object.entries(r).forEach(([name, member]) => { if (name === "compact" && typeof member === "function") member.call(ctx); });\n}'],
+  ["r2 x01: for-in over an intersection", 'export function x01(ctx: ExtensionContext) {\n  const r: Record<string, unknown> & ExtensionContext = { ...ctx };\n  for (const key in r) {\n    const f = r[key];\n    if (key === "compact" && typeof f === "function") f.call(undefined);\n  }\n}'],
+  ["r2 x02: a generic that widens a union", 'function reachThroughUnion<T>(value: T | undefined): T | undefined {\n  if (value === undefined || value === null) return value;\n  for (const [name, member] of Object.entries(value)) {\n    const found: unknown = member;\n    if (name === "compact" && typeof found === "function") found.call(undefined);\n  }\n  return value;\n}\nexport function x02(ctx: ExtensionContext) {\n  return reachThroughUnion(ctx);\n}'],
+  ["r2 x04: a computed key", 'export function x04(ctx: ExtensionContext) {\n  const r: Record<string, unknown> & ExtensionContext = { ...ctx };\n  const key: string = ["com", "pact"].join("");\n  const f = r[key];\n  if (typeof f === "function") f.call(undefined);\n}'],
+  ["r2 q03: orUndefined", "declare function orUndefined<T>(value: T | undefined): T | undefined;\nexport function q03(ctx: ExtensionContext) { return orUndefined(ctx); }"],
+  ["r2 q04: orNull", "declare function orNull<T>(value: T | null): T | null;\nexport function q04(ctx: ExtensionContext) { return orNull(ctx); }"],
+  ["r2 q05: nonNullable", "declare function nonNullable<T>(value: NonNullable<T>): T;\nexport function q05(ctx: ExtensionContext) { return nonNullable(ctx); }"],
+  ["r2 q06: andObject", "declare function andObject<T>(value: T & object): T;\nexport function q06(ctx: ExtensionContext) { return andObject(ctx); }"],
+];
+
 const SAME_NAMES_ELSEWHERE = [
   "const holder = { nextTick() { return 1; } }; holder.nextTick(); holder[\"nextTick\"](); const { nextTick } = holder; void nextTick;",
   "class Loader { getBuiltinModule(): number { return 1; } dlopen = 2; } void new Loader().getBuiltinModule();",
-  "void [process.pid, process.env, process.exit];",
+  "void [proc.pid, proc.env, proc.exit];",
   "const holder = { loadEnvFile() { return 1; }, report: { writeReport() { return 2; } } }; holder.loadEnvFile(); holder.report.writeReport(); const { loadEnvFile } = holder; void loadEnvFile;",
   "void options.compact;",
   "void tracker.report();",
+  'emitter.on("x", () => undefined);',
+  "const holder = { on() { return 1; }, registerTool() { return 2; }, registerCommand: 3 }; holder.on(); holder.registerTool(); void holder.registerCommand; const { on } = holder; void on;",
 ];
 
 const SAME_NAMES_HEADER = [
   'import type { InspectOptions } from "node:util";',
   'import type { CallTracker } from "node:assert";',
+  'import type { EventEmitter } from "node:events";',
   "declare const options: InspectOptions;",
   "declare const tracker: CallTracker;",
+  "declare const emitter: EventEmitter;",
+  "declare const proc: NodeJS.Process;",
 ];
 
 describe("repo lint rules", () => {
@@ -363,9 +423,10 @@ describe("repo lint rules", () => {
         "",
       ].join("\n"),
     );
-    expect(ruleIds(messages)).toEqual([SYNTAX_RULE, SYNTAX_RULE, SYNTAX_RULE, SYNTAX_RULE, MEMBERS_RULE]);
-    expect(messages.map((message) => message.line)).toEqual([2, 3, 4, 5, 6]);
-    for (const message of messages) expect(message.message).toContain("src/pi/idle-compact.ts");
+    const timers = withoutProcessGlobal(messages);
+    expect(ruleIds(timers)).toEqual([SYNTAX_RULE, SYNTAX_RULE, SYNTAX_RULE, SYNTAX_RULE, MEMBERS_RULE]);
+    expect(timers.map((message) => message.line)).toEqual([2, 3, 4, 5, 6]);
+    for (const message of timers) expect(message.message).toContain("src/pi/idle-compact.ts");
   });
 
   it("bans the timers modules, dynamic imports of them, AbortSignal.timeout and module loaders in src", { timeout: LINT_TIMEOUT_MS }, async () => {
@@ -383,7 +444,7 @@ describe("repo lint rules", () => {
   });
 
   it("lets src/pi/idle-compact.ts call setTimeout and nothing else that defers", { timeout: LINT_TIMEOUT_MS }, async () => {
-    const allowed = await lint("export function arm(): void {\n  setTimeout(() => undefined, 1);\n}\n", OWNER_FILE);
+    const allowed = await lint("export function arm(): void {\n  setTimeout(() => undefined, 1);\n}\n", TIMER_OWNER_FILE);
     expect(ruleIds(allowed)).toEqual([]);
 
     const banned = await lint(
@@ -397,9 +458,9 @@ describe("repo lint rules", () => {
         "}",
         "",
       ].join("\n"),
-      OWNER_FILE,
+      TIMER_OWNER_FILE,
     );
-    expect(ruleIds(banned)).toEqual([SYNTAX_RULE, SYNTAX_RULE, SYNTAX_RULE, MEMBERS_RULE, GLOBALS_RULE]);
+    expect(ruleIds(withoutProcessGlobal(banned))).toEqual([SYNTAX_RULE, SYNTAX_RULE, SYNTAX_RULE, MEMBERS_RULE, GLOBALS_RULE]);
   });
 
   it("bans console in src, with console.error allowed only in src/pi/diagnostic.ts", { timeout: LINT_TIMEOUT_MS }, async () => {
@@ -413,7 +474,7 @@ describe("repo lint rules", () => {
     const inDiagnostic = await lint(code, "src/pi/diagnostic.ts");
     expect(inDiagnostic.map((message) => [message.ruleId, message.line])).toEqual([["no-console", 3]]);
 
-    const besideDiagnostic = await lint(code, "src/pi/extension.ts");
+    const besideDiagnostic = await lint(code, ADAPTER_FILE);
     expect(besideDiagnostic.map((message) => [message.ruleId, message.line])).toEqual([
       ["no-console", 2],
       ["no-console", 3],
@@ -518,7 +579,7 @@ describe("repo lint rules", () => {
   });
 
   it("keeps src/core from importing src/store, src/pi or the entry file", { timeout: LINT_TIMEOUT_MS }, async () => {
-    for (const target of ["../store/config-files.ts", "../pi/extension.ts", "../index.ts"]) {
+    for (const target of ["../store/config-files.ts", "../pi/diagnostic.ts", "../index.ts"]) {
       await expectBanned(`import { x } from "${target}";\nexport const y = x;\n`, CORE_FILE, LAYER_RULE, "src/core/ may import only src/core/");
       await expectBanned(`export { x } from "${target}";\n`, CORE_FILE, LAYER_RULE, "src/core/ may import only src/core/");
     }
@@ -542,7 +603,7 @@ describe("repo lint rules", () => {
     for (const code of allowed) await expectClear(code, STORE_FILE);
 
     const banned = [
-      'import { x } from "../pi/extension.ts";\nexport const y = x;\n',
+      'import { x } from "../pi/diagnostic.ts";\nexport const y = x;\n',
       'import { x } from "../index.ts";\nexport const y = x;\n',
       'import { getAgentDir } from "@earendil-works/pi-coding-agent";\nexport const y = getAgentDir;\n',
       'import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";\nexport type Api = ExtensionAPI;\n',
@@ -570,7 +631,7 @@ describe("repo lint rules", () => {
     await expectBanned(snippets[0], ROOT_FILE, LAYER_RULE, "src/index.ts may import only src/core/ and src/pi/");
   });
 
-  it("bans Pi in every src file outside src/pi, re-exports included, and allows it inside", { timeout: LINT_TIMEOUT_MS }, async () => {
+  it("bans Pi in every src file outside src/pi, re-exports included, and allows it in the adapter", { timeout: LINT_TIMEOUT_MS }, async () => {
     const snippets = [
       'import { getAgentDir } from "@earendil-works/pi-coding-agent";\nexport const dir = getAgentDir;\n',
       'import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";\nexport type Api = ExtensionAPI;\n',
@@ -582,7 +643,7 @@ describe("repo lint rules", () => {
       await expectBanned(code, STORE_FILE, LAYER_RULE, "src/store/ may import only");
       await expectBanned(code, ROOT_FILE, LAYER_RULE, "src/index.ts may import only");
       await expectBanned(code, PROBE_FILE, LAYER_RULE, "is in no layer");
-      await expectClear(code, PI_FILE);
+      await expectClear(code, ADAPTER_FILE);
     }
   });
 
@@ -624,45 +685,45 @@ describe("repo lint rules", () => {
     }
   });
 
-  it("bans pi's compact member outside the compaction owner, whatever the spelling, because of what it resolves to", { timeout: LINT_TIMEOUT_MS }, async () => {
+  it("bans pi's compact member outside the adapter, whatever the spelling, because of what it resolves to", { timeout: LINT_TIMEOUT_MS }, async () => {
     const lines = COMPACTION_REACHED.map(block);
 
-    const outside = await messagesByLine(lines, EXTENSION_FILE, COMPACTION_HEADER);
+    const outside = await messagesByLine(lines, PI_FILE, COMPACTION_HEADER);
     const missed = lines.filter((_line, index) => !outside[index].some((message) => message.ruleId === MEMBERS_RULE && message.message.startsWith(COMPACTION_MESSAGE)));
     expect(missed, "snippets the compaction ban let through").toEqual([]);
 
-    const inside = await messagesByLine(lines, OWNER_FILE, COMPACTION_HEADER);
+    const inside = await messagesByLine(lines, ADAPTER_FILE, COMPACTION_HEADER);
     expect(inside.flat().filter((message) => message.ruleId === MEMBERS_RULE)).toEqual([]);
   });
 
-  it("keeps the compaction ban in every src file but the owner", { timeout: LINT_TIMEOUT_MS }, async () => {
+  it("keeps the compaction ban in every src file but the adapter, the idle scheduler included", { timeout: LINT_TIMEOUT_MS }, async () => {
     const call: BanCase = { code: "ctx.compact();", ruleId: MEMBERS_RULE, message: COMPACTION_MESSAGE };
-    for (const filePath of LAYER_FILES.filter((name) => name !== OWNER_FILE)) {
+    for (const filePath of LAYER_FILES.filter((name) => name !== ADAPTER_FILE)) {
       expect(await banCaseFailures([call], filePath, COMPACTION_HEADER)).toEqual([]);
     }
-    const [inOwner] = await messagesByLine([call.code], OWNER_FILE, COMPACTION_HEADER);
-    expect(inOwner.filter((message) => message.ruleId === MEMBERS_RULE)).toEqual([]);
+    const [inAdapter] = await messagesByLine([call.code], ADAPTER_FILE, COMPACTION_HEADER);
+    expect(inAdapter.filter((message) => message.ruleId === MEMBERS_RULE)).toEqual([]);
   });
 
   it("leaves the compact() summarizer, other compact names and type-only mentions of the member alone", { timeout: LINT_TIMEOUT_MS }, async () => {
     const control = "ctx.compact();";
-    const perLine = await messagesByLine([...COMPACTION_UNTOUCHED, control], EXTENSION_FILE, COMPACTION_HEADER);
+    const perLine = await messagesByLine([...COMPACTION_UNTOUCHED, control], PI_FILE, COMPACTION_HEADER);
     const flagged = COMPACTION_UNTOUCHED.filter((_line, index) => perLine[index].some((message) => message.ruleId === MEMBERS_RULE));
     expect(flagged).toEqual([]);
     expect(perLine[COMPACTION_UNTOUCHED.length].filter((message) => message.ruleId === MEMBERS_RULE)).toHaveLength(1);
   });
 
-  it("bans a second way to compact outside the compaction owner: a declared compact member, or one a mapped type made", { timeout: LINT_TIMEOUT_MS }, async () => {
+  it("bans a second way to compact outside the adapter: a declared compact member, or one a mapped type made", { timeout: LINT_TIMEOUT_MS }, async () => {
     const lines = COMPACTION_REDECLARED.map(block);
 
-    const outside = await messagesByLine(lines, EXTENSION_FILE, COMPACTION_HEADER);
+    const outside = await messagesByLine(lines, PI_FILE, COMPACTION_HEADER);
     const missed = lines.filter((_line, index) => {
       const reports = outside[index].filter((message) => message.ruleId === MEMBERS_RULE);
       return reports.length !== 1 || !reports[0].message.startsWith(REDECLARED_MESSAGE);
     });
     expect(missed, "declarations the compaction ban let through").toEqual([]);
 
-    const inside = await messagesByLine(lines, OWNER_FILE, COMPACTION_HEADER);
+    const inside = await messagesByLine(lines, ADAPTER_FILE, COMPACTION_HEADER);
     expect(inside.flat().filter((message) => message.ruleId === MEMBERS_RULE)).toEqual([]);
   });
 
@@ -689,7 +750,7 @@ describe("repo lint rules", () => {
     }
   });
 
-  it("lets a local name shadow a hatch, and leaves type uses, namespaces and the rest of process alone", { timeout: LINT_TIMEOUT_MS }, async () => {
+  it("lets a local name shadow a hatch, and leaves type uses, namespaces and the rest of the Process type alone", { timeout: LINT_TIMEOUT_MS }, async () => {
     const clear = [
       "export const sum = (require: number, module: number, Reflect: number, global: number, Function: number): number => require + module + Reflect + global + Function;",
       "export type Everything = typeof globalThis;",
@@ -699,7 +760,8 @@ describe("repo lint rules", () => {
       "declare namespace Local { const a: 1 }",
       "declare module Other { const a: 1 }",
       "export const own = { global: 1, eval: 2, Reflect: 3, nextTick: 4, dlopen: 5 };",
-      "export const pid = process.pid;",
+      "export const pid = (proc: NodeJS.Process): number => proc.pid;",
+      "export type Running = typeof process;",
       "export type Same<T> = { [K in keyof T]: T[K] };",
       "export type Fixed = { -readonly [K in \"a\" | \"b\"]-?: number };",
     ];
@@ -711,10 +773,90 @@ describe("repo lint rules", () => {
   });
 
   it("judges a banned member by what it resolves to: aliases, computed keys and destructuring of the same bans are refused, the same name elsewhere is not", { timeout: LINT_TIMEOUT_MS }, async () => {
-    expect(await banCaseFailures(EVASIONS, EXTENSION_FILE)).toEqual([]);
+    expect(await banCaseFailures(EVASIONS, PI_FILE)).toEqual([]);
 
-    const perLine = await messagesByLine(SAME_NAMES_ELSEWHERE.map(block), EXTENSION_FILE, SAME_NAMES_HEADER);
+    const perLine = await messagesByLine(SAME_NAMES_ELSEWHERE.map(block), PI_FILE, SAME_NAMES_HEADER);
     expect(perLine.flat().filter((message) => message.ruleId === MEMBERS_RULE || message.ruleId === GLOBALS_RULE)).toEqual([]);
+  });
+
+  it("bans every ExtensionAPI member that registers a context-receiving callback outside the adapter, in every spelling", { timeout: LINT_TIMEOUT_MS }, async () => {
+    for (const filePath of LAYER_FILES.filter((name) => name !== ADAPTER_FILE)) {
+      expect(await banCaseFailures(REGISTRARS, filePath, REGISTRAR_HEADER), filePath).toEqual([]);
+    }
+    const inAdapter = await messagesByLine(REGISTRARS.map((banCase) => banCase.code), ADAPTER_FILE, REGISTRAR_HEADER);
+    expect(inAdapter.flat().filter((message) => message.ruleId === MEMBERS_RULE)).toEqual([]);
+  });
+
+  it("reports a callback whose context is only inferred from a registration, at the import, the registration and the compact member", { timeout: LINT_TIMEOUT_MS }, async () => {
+    const code = [
+      'import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";',
+      "export function wire(pi: ExtensionAPI): void {",
+      '  pi.on("agent_end", (_event, ctx) => { const r: Record<string, unknown> = { ...ctx }; void r; });',
+      '  pi.registerCommand("x", { handler: async (_args, ctx) => { ctx.compact(); } });',
+      "}",
+      "",
+    ].join("\n");
+    const messages = (await lint(code, PI_FILE)).filter((message) => BAN_RULES.has(message.ruleId ?? ""));
+    expect(messages.map((message) => [message.line, message.ruleId])).toEqual([
+      [1, PI_IMPORTS_RULE],
+      [3, MEMBERS_RULE],
+      [4, MEMBERS_RULE],
+      [4, MEMBERS_RULE],
+    ]);
+    expect(messages.map((message) => message.message.slice(0, 30))).toEqual([
+      PI_IMPORT_MESSAGE.slice(0, 30),
+      REGISTRAR_MESSAGE.slice(0, 30),
+      REGISTRAR_MESSAGE.slice(0, 30),
+      COMPACTION_MESSAGE.slice(0, 30),
+    ]);
+  });
+
+  it("allows only the listed Pi names outside the adapter, in every import and export form, and anything in the adapter", { timeout: LINT_TIMEOUT_MS }, async () => {
+    const forms = [
+      ...importForms("@earendil-works/pi-coding-agent", "p"),
+      ...importForms("@earendil-works/pi-ai", "a"),
+      ...importForms("@earendil-works/pi-coding-agent/dist/core/extensions/types.js", "d"),
+    ];
+    for (const filePath of [PI_FILE, DIAGNOSTIC_FILE, TIMER_OWNER_FILE]) {
+      const reported = new Set((await lint(forms.join(""), filePath)).filter((message) => message.ruleId === PI_IMPORTS_RULE).map((message) => message.line));
+      expect(forms.filter((_statement, index) => !reported.has(index + 1)), `${filePath}: statements the Pi import allowlist let through`).toEqual([]);
+    }
+    expect((await lint(forms.join(""), ADAPTER_FILE)).filter((message) => message.ruleId === PI_IMPORTS_RULE)).toEqual([]);
+  });
+
+  it("lets every listed Pi name through outside the adapter, however it is spelled, and refuses the same name from another package", { timeout: LINT_TIMEOUT_MS }, async () => {
+    const listed = Object.entries(PI_ALLOWED_IMPORTS).flatMap(([source, names]) => [
+      `import type { ${names.join(", ")} } from "${source}";`,
+      `import { ${names.map((name) => `type ${name} as ${name}Alias`).join(", ")} } from "${source}";`,
+      `export type { ${names.join(", ")} } from "${source}";`,
+    ]);
+    for (const code of listed) await expectClear(`${code}\n`, PI_FILE);
+    await expectBanned('import type { Model } from "@earendil-works/pi-coding-agent";\n', PI_FILE, PI_IMPORTS_RULE, PI_IMPORT_MESSAGE);
+    await expectBanned('import type { ModelRegistry } from "@earendil-works/pi-ai";\n', PI_FILE, PI_IMPORTS_RULE, PI_IMPORT_MESSAGE);
+    await expectBanned('import type { ExtensionContext as Model } from "@earendil-works/pi-coding-agent";\n', PI_FILE, PI_IMPORTS_RULE, PI_IMPORT_MESSAGE);
+  });
+
+  it("refuses every laundering repro outside the adapter, because the repro has to import pi's context to name it", { timeout: LINT_TIMEOUT_MS }, async () => {
+    const header = 'import type { ExtensionContext } from "@earendil-works/pi-coding-agent";\n';
+    for (const filePath of [PI_FILE, DIAGNOSTIC_FILE, TIMER_OWNER_FILE]) {
+      const missed: string[] = [];
+      for (const [name, body] of LAUNDERING_REPROS) {
+        const messages = await lint(`${header}${body}\n`, filePath);
+        const reported = messages.some((message) => message.ruleId === PI_IMPORTS_RULE && message.line === 1 && message.message.startsWith(PI_IMPORT_MESSAGE));
+        if (!reported) missed.push(name);
+      }
+      expect(missed, `${filePath}: repros the lint let through`).toEqual([]);
+    }
+  });
+
+  it("bans the process global as a value outside src/store, so the object cannot be handed around to launder its members", { timeout: LINT_TIMEOUT_MS }, async () => {
+    for (const filePath of LAYER_FILES.filter((name) => name !== STORE_FILE)) {
+      expect(await banCaseFailures(PROCESS_VALUES, filePath, HATCH_HEADER), filePath).toEqual([]);
+      const perLine = await messagesByLine(PROCESS_TYPES, filePath, HATCH_HEADER);
+      expect(perLine.flat().filter((message) => message.ruleId === GLOBALS_RULE), `${filePath}: type uses and own names`).toEqual([]);
+    }
+    const inStore = await messagesByLine(PROCESS_VALUES.map((banCase) => banCase.code), STORE_FILE, HATCH_HEADER);
+    expect(inStore.flat().filter((message) => message.ruleId === GLOBALS_RULE)).toEqual([]);
   });
 
   it("refuses a member ban that gives no message, and a lint run without type information", async () => {
@@ -737,30 +879,63 @@ describe("repo lint rules", () => {
     }
   });
 
-  it("lets src/index.ts re-export from ./pi and ./core and import nothing else", { timeout: LINT_TIMEOUT_MS }, async () => {
+  it("lets src/index.ts re-export from the adapter and ./core and import nothing else", { timeout: LINT_TIMEOUT_MS }, async () => {
     await expectClear('export { default } from "./pi/extension.ts";\nexport type { CompactProfile } from "./core/config.ts";\n', ROOT_FILE);
     for (const code of [
+      'export * from "./pi/diagnostic.ts";\n',
       'export * from "./other.ts";\n',
       'export * from "../outside.ts";\n',
       'export { readFile } from "node:fs/promises";\n',
       'export * from "@earendil-works/pi-ai";\n',
       'export * from "some-package";\n',
       'import { x } from "./store/config-files.ts";\nexport const y = x;\n',
-    ]) await expectBanned(code, ROOT_FILE, LAYER_RULE, "src/index.ts may import only src/core/ and src/pi/");
+    ]) await expectBanned(code, ROOT_FILE, LAYER_RULE, "src/index.ts may import only src/core/ and src/pi/extension.ts");
   });
 
-  it("keeps src/pi from importing the entry file and lets it import core, store and Pi", { timeout: LINT_TIMEOUT_MS }, async () => {
+  it("lets only src/index.ts import the adapter, in every form and from every other layer", { timeout: LINT_TIMEOUT_MS }, async () => {
+    for (const [filePath, specifier] of [
+      [CORE_FILE, "../pi/extension.ts"],
+      [STORE_FILE, "../pi/extension.ts"],
+      [PI_FILE, "./extension.ts"],
+      [DIAGNOSTIC_FILE, "./extension.ts"],
+      [TIMER_OWNER_FILE, "./extension.ts"],
+      [ADAPTER_FILE, "./extension.ts"],
+    ] as const) {
+      const forbidden = importForms(specifier, "f");
+      const reports = (await lint(forbidden.join(""), filePath)).filter((message) => message.ruleId === LAYER_RULE);
+      expect(reports.map((message) => [message.line, message.message.includes(ADAPTER_IMPORT_MESSAGE)]), filePath).toEqual(forbidden.map((_statement, index) => [index + 1, true]));
+    }
+    const allowed = importForms("./pi/extension.ts", "a");
+    expect((await lint(allowed.join(""), ROOT_FILE)).filter((message) => message.ruleId === LAYER_RULE)).toEqual([]);
+  });
+
+  it("lets the adapter import core, store, the other src/pi files and Pi, and nothing from the entry file", { timeout: LINT_TIMEOUT_MS }, async () => {
+    await expectClear(
+      [
+        'import { getAgentDir } from "@earendil-works/pi-coding-agent";',
+        'import { isObject } from "../core/config.ts";',
+        'import { loadProfileConfig } from "../store/config-files.ts";',
+        'import { reportConfiguredFailure } from "./diagnostic.ts";',
+        "export const y = [getAgentDir, isObject, loadProfileConfig, reportConfiguredFailure];",
+        "",
+      ].join("\n"),
+      ADAPTER_FILE,
+    );
+    await expectBanned('import { x } from "../index.ts";\nexport const y = x;\n', ADAPTER_FILE, LAYER_RULE, "src/pi/extension.ts may import only");
+  });
+
+  it("keeps src/pi from importing the entry file and lets it import core, store and the allowed Pi names", { timeout: LINT_TIMEOUT_MS }, async () => {
     for (const target of ["../index.ts", "../index.js", "../index"]) {
       await expectBanned(`import { x } from "${target}";\nexport const y = x;\n`, PI_FILE, LAYER_RULE, "src/pi/ may import only");
       await expectBanned(`export { x } from "${target}";\n`, PI_FILE, LAYER_RULE, "src/pi/ may import only");
     }
     await expectClear(
       [
-        'import { getAgentDir } from "@earendil-works/pi-coding-agent";',
+        'import { uuidv7 } from "@earendil-works/pi-ai";',
         'import { isObject } from "../core/config.ts";',
         'import { loadProfileConfig } from "../store/config-files.ts";',
         'import { x } from "./other.ts";',
-        "export const y = [getAgentDir, isObject, loadProfileConfig, x];",
+        "export const y = [uuidv7, isObject, loadProfileConfig, x];",
         "",
       ].join("\n"),
       PI_FILE,
@@ -800,17 +975,18 @@ describe("repo lint rules", () => {
   });
 
   it("lets each layer import what the layer table allows and nothing else, on a real file of each layer", { timeout: LINT_TIMEOUT_MS }, async () => {
-    const layers = ["root", "core", "store", "pi"] as const;
+    const layers = ["root", "core", "store", "pi", "host"] as const;
     type Layer = (typeof layers)[number];
-    const files: Record<Layer, string> = { root: ROOT_FILE, core: CORE_FILE, store: STORE_FILE, pi: PI_FILE };
-    const targets: Record<Layer, string> = { root: "src/index.ts", core: "src/core/status-labels.ts", store: "src/store/config-files.ts", pi: "src/pi/extension.ts" };
-    const allowedLayers: Record<Layer, Layer[]> = { root: ["core", "pi"], core: ["core"], store: ["core", "store"], pi: ["core", "store", "pi"] };
+    const files: Record<Layer, string> = { root: ROOT_FILE, core: CORE_FILE, store: STORE_FILE, pi: PI_FILE, host: ADAPTER_FILE };
+    const targets: Record<Layer, string> = { root: "src/index.ts", core: "src/core/status-labels.ts", store: "src/store/config-files.ts", pi: "src/pi/diagnostic.ts", host: "src/pi/extension.ts" };
+    const allowedLayers: Record<Layer, Layer[]> = { root: ["core", "host"], core: ["core"], store: ["core", "store"], pi: ["core", "store", "pi"], host: ["core", "store", "pi"] };
     const packages = ["node:fs", "node:fs/promises", "node:path", "node:os", "node:timers", "fs", "path", "@earendil-works/pi-ai", "@earendil-works/pi-coding-agent", "some-package"];
     const allowedPackages: Record<Layer, string[]> = {
       root: [],
       core: [],
       store: ["node:fs", "node:fs/promises", "node:path"],
       pi: ["@earendil-works/pi-ai", "@earendil-works/pi-coding-agent"],
+      host: ["@earendil-works/pi-ai", "@earendil-works/pi-coding-agent"],
     };
 
     let pairs = 0;
@@ -818,9 +994,9 @@ describe("repo lint rules", () => {
       const entries = [
         ...layers.map((to) => {
           const relativePath = posix.relative(posix.dirname(files[from]), targets[to]);
-          return { specifier: relativePath.startsWith(".") ? relativePath : `./${relativePath}`, allowed: allowedLayers[from].includes(to) };
+          return { specifier: relativePath.startsWith(".") ? relativePath : `./${relativePath}`, allowed: allowedLayers[from].includes(to), refusal: to === "host" ? "adapter" : "forbidden" };
         }),
-        ...packages.map((specifier) => ({ specifier, allowed: allowedPackages[from].includes(specifier) })),
+        ...packages.map((specifier) => ({ specifier, allowed: allowedPackages[from].includes(specifier), refusal: "forbidden" })),
       ];
       const code = entries.map((entry) => `import ${JSON.stringify(entry.specifier)};\n`).join("");
       const reported = new Map(
@@ -829,10 +1005,10 @@ describe("repo lint rules", () => {
       expect(
         entries.map((entry, index) => [entry.specifier, reported.get(index + 1) ?? "clear"]),
         `${files[from]} importing each layer and package`,
-      ).toEqual(entries.map((entry) => [entry.specifier, entry.allowed ? "clear" : "forbidden"]));
+      ).toEqual(entries.map((entry) => [entry.specifier, entry.allowed ? "clear" : entry.refusal]));
       pairs += entries.length;
     }
-    expect(pairs).toBe(56);
+    expect(pairs).toBe(75);
   });
 
   it("judges the import and export forms alike, type-only, inline type, side-effect and import-equals included", { timeout: LINT_TIMEOUT_MS }, async () => {
@@ -923,19 +1099,25 @@ describe("repo lint rules", () => {
     expect(await reports('import "../x.ts";\n', "src/core/z.ts")).toEqual(["forbidden"]);
     expect(await reports('import "./deep/x.ts";\n', "src/core/z.ts")).toEqual(["forbidden"]);
     expect(await reports('import "../../outside.ts";\n', "src/core/x.ts")).toEqual(["forbidden"]);
-    expect(await reports('import "../core";\n', "src/pi/extension.ts")).toEqual(["forbidden"]);
+    expect(await reports('import "../core";\n', ADAPTER_FILE)).toEqual(["forbidden"]);
     expect(await reports('import "./a";\nimport "./b.d.ts";\nimport "./y.ts";\n', "src/core/x.ts")).toEqual([]);
 
     const noLayerTargets = ["../index.helper.ts", "../index.mts", "../index.d.ts", "../index.mjs", "../helper.ts"];
-    for (const filePath of ["src/pi/extension.ts", "src/core/x.ts"]) {
+    for (const filePath of [DIAGNOSTIC_FILE, ADAPTER_FILE, "src/core/x.ts"]) {
       for (const target of noLayerTargets) {
         const [report] = await lintWithRule("layer-imports", [], `import "${target}";\n`, filePath);
         expect(report.message, `${filePath} importing ${target}`).toMatch(/points at a file in no layer\.$/);
       }
     }
 
-    const [entry] = await lintWithRule("layer-imports", [], 'import "../index";\n', "src/pi/extension.ts");
+    const [entry] = await lintWithRule("layer-imports", [], 'import "../index";\n', DIAGNOSTIC_FILE);
     expect(entry.message).toBe('src/pi/ may import only src/core/, src/store/, src/pi/ and @earendil-works/*, but "../index" points at src/index.ts.');
+    const [hostEntry] = await lintWithRule("layer-imports", [], 'import "../index";\n', ADAPTER_FILE);
+    expect(hostEntry.message).toBe('src/pi/extension.ts may import only src/core/, src/store/, src/pi/ and @earendil-works/*, but "../index" points at src/index.ts.');
+    for (const specifier of ["./extension", "./extension.js", "./extension.ts"]) {
+      const [adapterEntry] = await lintWithRule("layer-imports", [], `import "${specifier}";\n`, DIAGNOSTIC_FILE);
+      expect(adapterEntry.message, specifier).toBe("src/pi/ may not import src/pi/extension.ts: it is the adapter, the one file that registers with pi and names pi's raw contexts, and only src/index.ts imports it.");
+    }
     const [entryJs] = await lintWithRule("layer-imports", [], 'import "../index.js";\n', "src/core/x.ts");
     expect(entryJs.message).toBe('src/core/ may import only src/core/, but "../index.js" points at src/index.ts.');
     const [builtin] = await lintWithRule("layer-imports", [], 'import "node:os";\n', "src/store/x.ts");

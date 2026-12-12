@@ -1,40 +1,46 @@
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { COMPACT_STATUS_KEY } from "../core/status-labels.ts";
+
+export type RunMode = "tui" | "rpc" | "json" | "print";
+
+export interface StatusPort {
+  mode(): RunMode;
+  setStatus(key: string, text: string | undefined): void;
+}
 
 export function createCompactStatusTracker() {
   let active = false;
 
-  const bestEffortTui = (context: ExtensionContext, run: (ui: ExtensionContext["ui"]) => void): void => {
-    if (context.mode !== "tui") return;
+  const bestEffortTui = (port: StatusPort, text: string | undefined): void => {
+    if (port.mode() !== "tui") return;
     try {
-      run(context.ui);
+      port.setStatus(COMPACT_STATUS_KEY, text);
     } catch {
       return;
     }
   };
 
-  const clear = (context: ExtensionContext): void => {
+  const clear = (port: StatusPort): void => {
     if (!active) return;
     active = false;
-    bestEffortTui(context, (ui) => ui.setStatus(COMPACT_STATUS_KEY, undefined));
+    bestEffortTui(port, undefined);
   };
 
   return {
-    begin(context: ExtensionContext, label: string): void {
+    begin(port: StatusPort, label: string): void {
       active = true;
-      bestEffortTui(context, (ui) => ui.setStatus(COMPACT_STATUS_KEY, label));
+      bestEffortTui(port, label);
     },
-    clearOnNativePassThrough(context: ExtensionContext): void {
-      clear(context);
+    clearOnNativePassThrough(port: StatusPort): void {
+      clear(port);
     },
-    handleCompact(context: ExtensionContext): void {
-      clear(context);
+    handleCompact(port: StatusPort): void {
+      clear(port);
     },
-    handleCompactFailed(context: ExtensionContext): void {
-      clear(context);
+    handleCompactFailed(port: StatusPort): void {
+      clear(port);
     },
-    handleShutdown(context: ExtensionContext): void {
-      clear(context);
+    handleShutdown(port: StatusPort): void {
+      clear(port);
     },
   };
 }

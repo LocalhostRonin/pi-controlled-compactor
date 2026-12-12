@@ -1,12 +1,12 @@
 import { uuidv7 } from "@earendil-works/pi-ai";
-import type { ThinkingLevel } from "@earendil-works/pi-ai";
+import type { Api, Model, ThinkingLevel } from "@earendil-works/pi-ai";
 import { compact, convertToLlm, serializeConversation } from "@earendil-works/pi-coding-agent";
 import type {
   CompactionResult,
-  ExtensionContext,
+  ModelRegistry,
   SessionBeforeCompactEvent,
 } from "@earendil-works/pi-coding-agent";
-import type { CompactProfile } from "../core/config.ts";
+import type { CompactProfile, CompactThinkingLevel } from "../core/config.ts";
 import {
   appendFileTags,
   CompactInputBudgetError,
@@ -20,12 +20,18 @@ import {
 } from "../core/summary.ts";
 import type { PromptProfile } from "../core/summary.ts";
 
-type CompactResponse = Awaited<ReturnType<ExtensionContext["modelRegistry"]["complete"]>>;
+type CompactResponse = Awaited<ReturnType<ModelRegistry["complete"]>>;
+
+export interface SummarizerPort {
+  thinkingLevel(): CompactThinkingLevel | undefined;
+  complete: ModelRegistry["complete"];
+  streamSimple: ModelRegistry["streamSimple"];
+}
 
 export interface CustomSummaryRequest {
   event: SessionBeforeCompactEvent;
-  context: ExtensionContext;
-  model: NonNullable<ExtensionContext["model"]>;
+  session: SummarizerPort;
+  model: Model<Api>;
   profile: CompactProfile;
 }
 
@@ -37,8 +43,8 @@ export interface CompactSummaryAdapter {
   summarize(request: PromptSummaryRequest): Promise<CompactionResult>;
 }
 
-function compactReasoningLevel(profile: CompactProfile, context: ExtensionContext): ThinkingLevel | undefined {
-  const level = profile.thinkingLevel ?? context.thinkingLevel;
+function compactReasoningLevel(profile: CompactProfile, session: SummarizerPort): ThinkingLevel | undefined {
+  const level = profile.thinkingLevel ?? session.thinkingLevel();
   return level !== undefined && level !== "off" ? level : undefined;
 }
 
@@ -154,9 +160,9 @@ function labelSplitTurnSegments(summary: string, preparation: SessionBeforeCompa
 }
 
 export async function summarizeWithPiPrompt(request: CustomSummaryRequest): Promise<CompactionResult> {
-  const { event, context, model, profile } = request;
+  const { event, session, model, profile } = request;
   const stream: Parameters<typeof compact>[7] = (streamModel, providerContext, options) => {
-    const resultStream = context.modelRegistry.streamSimple(streamModel, providerContext, options);
+    const resultStream = session.streamSimple(streamModel, providerContext, options);
     const originalResult = resultStream.result.bind(resultStream);
     resultStream.result = async () => {
       const response = await originalResult();
@@ -174,7 +180,7 @@ export async function summarizeWithPiPrompt(request: CustomSummaryRequest): Prom
     undefined,
     event.customInstructions,
     event.signal,
-    compactReasoningLevel(profile, context),
+    compactReasoningLevel(profile, session),
     stream,
     undefined,
     undefined,
@@ -195,7 +201,7 @@ export async function summarizeWithPiPrompt(request: CustomSummaryRequest): Prom
 
 export const promptSummaryAdapter: CompactSummaryAdapter = {
   async summarize(request) {
-    const { event, context, model, profile } = request;
+    const { event, session, model, profile } = request;
     const prep = event.preparation;
     const conversation = serializeConversation(convertToLlm(prep.messagesToSummarize));
     const turnPrefix = serializeConversation(convertToLlm(prep.turnPrefixMessages));
@@ -221,9 +227,9 @@ export const promptSummaryAdapter: CompactSummaryAdapter = {
     if (prompt.length > maxInputChars) {
       throw new CompactInputBudgetError(`Compact replacement request is ${prompt.length} characters; model input budget is ${maxInputChars}`);
     }
-    const reasoningLevel = compactReasoningLevel(profile, context);
+    const reasoningLevel = compactReasoningLevel(profile, session);
 
-    const response = await context.modelRegistry.complete(
+    const response = await session.complete(
       model,
       {
         systemPrompt: SUMMARY_SYSTEM_PROMPT,

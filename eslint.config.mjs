@@ -6,6 +6,8 @@ import bannedMembers from './lint/banned-members.mjs'
 import layerImports from './lint/layer-imports.mjs'
 import noStackedDocBlocks from './lint/no-stacked-doc-blocks.mjs'
 import noUnlistedComments from './lint/no-unlisted-comments.mjs'
+import piImports from './lint/pi-imports.mjs'
+import { PI_ALLOWED_IMPORTS, PI_PACKAGE_DECLARED_UNDER, PI_REGISTRARS, PI_REGISTRARS_DECLARED_UNDER } from './lint/pi-surface.mjs'
 
 const timerMessage = 'Timers live only in the idle scheduler, src/pi/idle-compact.ts. Do not time or defer your way out of an ordering race: fix the ordering itself (await the thing, or hand it over explicitly).'
 const fsMessage = 'Files are read and written only under src/store/. Pass what you need in as a value or a function.'
@@ -16,9 +18,12 @@ const nativeAddonMessage = 'Imports are static: process.dlopen loads a native ad
 const importMetaMessage = 'import.meta reaches files and modules by name (import.meta.resolve, import.meta.url), past the layer rules. Pass the path or module in as a value from the layer that owns it.'
 const ambientMessage = 'An ambient declaration (declare module "...", declare global) can retype what a layer imports. Fix the type where it is declared.'
 const mappedTypeRenameMessage = "A mapped type with an as clause renames members, so a banned member could come back under another name, past the member bans. Write the keys out, or keep pi's names."
-const compactionOwner = 'src/pi/idle-compact.ts'
-const compactionMessage = `Only ${compactionOwner} triggers a compaction. Elsewhere, hand it the request (pass its function in as a value) instead of calling pi's compact member.`
-const redeclaredCompactMessage = `Do not re-declare pi's compaction trigger: a member named compact outside ${compactionOwner} is a second way to compact. Take the owner's function as a parameter and name it for what it does.`
+const adapter = 'src/pi/extension.ts'
+const compactionMessage = `Only ${adapter}, the adapter, calls pi's compact member. Elsewhere, take the compact capability it builds as a parameter instead of reaching pi's context.`
+const redeclaredCompactMessage = `Do not re-declare pi's compaction trigger: a member named compact outside ${adapter} is a second way to compact. Take the capability the adapter builds as a parameter and name it for what it does.`
+const registrarMessage = `Only ${adapter}, the adapter, registers with pi (${PI_REGISTRARS.join(', ')}): each hands pi's raw context to a callback. Take the port the adapter builds from it instead.`
+const piImportMessage = `Outside ${adapter}, import from @earendil-works/* only the names listed in lint/pi-surface.mjs; none of them carries pi's raw context. Take a port from the adapter instead.`
+const processMessage = 'process is read only under src/store/: passing the object around reaches members the member bans cannot see (process.report, process.loadEnvFile). Take the value you need as a parameter.'
 
 const bannedGlobals = [
   { names: ['globalThis', 'global'], message: 'globalThis and global reach any global by name, past the layer rules. Import what you need, or take it as a parameter.' },
@@ -83,14 +88,14 @@ const importRules = ({ paths = [] } = {}) => ['error', {
 
 const bannedFs = fsModules.map(name => ({ name, message: fsMessage }))
 
-const piPackage = '/node_modules/@earendil-works/pi-coding-agent/'
 const nodeTypes = '/node_modules/@types/node/'
 const processTypes = `${nodeTypes}process.d.ts`
 
 // The fs-message bans are the process members that read or write a file by name (process.report writes one at a path its settings name): only src/store/ may reach them.
 const memberBans = ({ fs = true } = {}) => ['error', {
   bans: [
-    { name: 'compact', declaredUnder: piPackage, message: compactionMessage, redeclaredMessage: redeclaredCompactMessage, except: [compactionOwner] },
+    { name: 'compact', declaredUnder: PI_PACKAGE_DECLARED_UNDER, message: compactionMessage, redeclaredMessage: redeclaredCompactMessage, except: [adapter] },
+    ...PI_REGISTRARS.map(name => ({ name, declaredUnder: PI_REGISTRARS_DECLARED_UNDER, message: registrarMessage, except: [adapter] })),
     { name: 'nextTick', declaredUnder: nodeTypes, message: timerMessage },
     { name: 'getBuiltinModule', declaredUnder: nodeTypes, message: moduleLoaderMessage },
     { name: 'mainModule', declaredUnder: nodeTypes, message: moduleLoaderMessage },
@@ -102,9 +107,12 @@ const memberBans = ({ fs = true } = {}) => ['error', {
   ],
 }]
 
-const globalBans = ['error', ...bannedGlobals.flatMap(({ names, message }) => names.map(name => ({ name, message })))]
+const globalBans = ({ banProcess = true } = {}) => ['error',
+  ...bannedGlobals.flatMap(({ names, message }) => names.map(name => ({ name, message }))),
+  ...banProcess ? [{ name: 'process', message: processMessage }] : [],
+]
 
-const local = { rules: { 'banned-members': bannedMembers, 'layer-imports': layerImports, 'no-unlisted-comments': noUnlistedComments, 'no-stacked-doc-blocks': noStackedDocBlocks } }
+const local = { rules: { 'banned-members': bannedMembers, 'layer-imports': layerImports, 'no-unlisted-comments': noUnlistedComments, 'no-stacked-doc-blocks': noStackedDocBlocks, 'pi-imports': piImports } }
 
 const unusedVars = ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_', caughtErrorsIgnorePattern: '^_' }]
 
@@ -123,7 +131,8 @@ export default defineConfig(
     rules: {
       'local/layer-imports': 'error',
       'local/banned-members': memberBans(),
-      'no-restricted-globals': globalBans,
+      'local/pi-imports': ['error', { allowed: PI_ALLOWED_IMPORTS, message: piImportMessage, except: [adapter] }],
+      'no-restricted-globals': globalBans(),
       'local/no-unlisted-comments': ['error', { allowlist: commentAllowlist }],
       eqeqeq: 'error',
       'no-console': 'error',
@@ -140,6 +149,7 @@ export default defineConfig(
     files: ['src/store/**/*.{ts,tsx,mts,cts}'],
     rules: {
       'local/banned-members': memberBans({ fs: false }),
+      'no-restricted-globals': globalBans({ banProcess: false }),
       'no-restricted-syntax': syntaxRules({ fs: false }),
       'no-restricted-imports': importRules(),
     },

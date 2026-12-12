@@ -31,14 +31,19 @@
         "branches": { "uncovered": 0 },
         "functions": { "uncovered": 0 }
       },
+      "src/pi/compactor.ts": {
+        "lines": { "uncovered": 8 },
+        "branches": { "uncovered": 14 },
+        "functions": { "uncovered": 0 }
+      },
       "src/pi/diagnostic.ts": {
         "lines": { "uncovered": 0 },
         "branches": { "uncovered": 0 },
         "functions": { "uncovered": 0 }
       },
       "src/pi/extension.ts": {
-        "lines": { "uncovered": 11 },
-        "branches": { "uncovered": 15 },
+        "lines": { "uncovered": 3 },
+        "branches": { "uncovered": 1 },
         "functions": { "uncovered": 3 }
       },
       "src/pi/idle-compact.ts": {
@@ -61,9 +66,9 @@
   },
   "node": {
     "overall": {
-      "lines": { "uncovered": 337 },
+      "lines": { "uncovered": 257 },
       "branches": { "uncovered": 74 },
-      "functions": { "uncovered": 32 }
+      "functions": { "uncovered": 18 }
     },
     "files": {
       "src/core/config.ts": {
@@ -87,24 +92,29 @@
         "functions": { "uncovered": 0 }
       },
       "src/pi/compact-status.ts": {
-        "lines": { "uncovered": 3 },
+        "lines": { "uncovered": 2 },
         "branches": { "uncovered": 1 },
-        "functions": { "uncovered": 1 }
+        "functions": { "uncovered": 0 }
+      },
+      "src/pi/compactor.ts": {
+        "lines": { "uncovered": 55 },
+        "branches": { "uncovered": 17 },
+        "functions": { "uncovered": 4 }
       },
       "src/pi/diagnostic.ts": {
-        "lines": { "uncovered": 3 },
-        "branches": { "uncovered": 2 },
+        "lines": { "uncovered": 0 },
+        "branches": { "uncovered": 0 },
         "functions": { "uncovered": 0 }
       },
       "src/pi/extension.ts": {
-        "lines": { "uncovered": 98 },
-        "branches": { "uncovered": 16 },
-        "functions": { "uncovered": 14 }
+        "lines": { "uncovered": 2 },
+        "branches": { "uncovered": 1 },
+        "functions": { "uncovered": 2 }
       },
       "src/pi/idle-compact.ts": {
-        "lines": { "uncovered": 37 },
+        "lines": { "uncovered": 2 },
         "branches": { "uncovered": 1 },
-        "functions": { "uncovered": 5 }
+        "functions": { "uncovered": 0 }
       },
       "src/pi/summary-adapter.ts": {
         "lines": { "uncovered": 34 },

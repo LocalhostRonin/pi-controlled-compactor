@@ -83,10 +83,20 @@ const validateFloors = (floors, label) => {
   return RUNNERS.flatMap((runner) => validateRunnerFloor(floors[runner], `${label} ${runner}`));
 };
 
-const measurement = (entries) => ({
-  overall: each(METRICS, (metric) => ({ uncovered: entries.reduce((count, [, file]) => count + file[metric].uncovered, 0) })),
-  files: byPath(Object.fromEntries(entries)),
-});
+const uncoveredIn = (files, metric) => files.reduce((count, file) => count + file[metric].uncovered, 0);
+
+// Object.fromEntries keeps one entry per path, so entries that share a path would leave overall above the sum of the files.
+export const measurement = (entries) => {
+  const overall = each(METRICS, (metric) => ({ uncovered: uncoveredIn(entries.map(([, file]) => file), metric) }));
+  const files = byPath(Object.fromEntries(entries));
+  for (const metric of METRICS) {
+    const summed = uncoveredIn(Object.values(files), metric);
+    if (summed !== overall[metric].uncovered) {
+      throw new Error(`overall ${metric} is ${overall[metric].uncovered} uncovered but the files sum to ${summed}: two entries share a path`);
+    }
+  }
+  return { overall, files };
+};
 
 export const parseLcov = (text) => {
   const files = {};
@@ -177,14 +187,18 @@ const sourcePathOf = (url, root) => {
  * path relative to root. The reports are merged by @bcoe/v8-coverage, as vitest merges them. Node's own merge
  * of per-process reports depends on the order they are read in and reads an area as run when no process ran
  * it: it keeps a never-run range only where another never-run range contains it, and drops the rest.
+ * A script is merged under its source path, not its url, so a file imported again under a query or a hash
+ * (`?fresh=1`) counts as one file whose copies merge like copies from different processes.
  */
 export const measureV8 = (reports, { root, readSource }) => {
-  const sources = reports.map(({ result }) => ({ result: result.filter(({ url }) => sourcePathOf(url, root) !== undefined) }));
-  const merged = mergeProcessCovs(JSON.parse(JSON.stringify(sources)));
-  return measurement(merged.result.map((script) => {
-    const path = sourcePathOf(script.url, root);
-    return [path, measureScript(script, readSource(path))];
+  const sources = reports.map(({ result }) => ({
+    result: result.flatMap((script) => {
+      const path = sourcePathOf(script.url, root);
+      return path === undefined ? [] : [{ ...script, url: path }];
+    }),
   }));
+  const merged = mergeProcessCovs(JSON.parse(JSON.stringify(sources)));
+  return measurement(merged.result.map((script) => [script.url, measureScript(script, readSource(script.url))]));
 };
 
 export const formatFloor = (floors) => `${JSON.stringify(each(RUNNERS, (runner) => ({

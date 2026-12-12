@@ -7,7 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { measureV8 } from "../scripts/coverage-floor.mjs";
+import { measureV8, measurement } from "../scripts/coverage-floor.mjs";
 
 const ROOT = resolve(import.meta.dirname, "..");
 
@@ -26,7 +26,9 @@ const range = ([startOffset, endOffset, count]) => ({ startOffset, endOffset, co
 
 const fn = (functionName, isBlockCoverage, ...ranges) => ({ functionName, isBlockCoverage, ranges: ranges.map(range) });
 
-const report = (path, ...functions) => ({ result: [{ scriptId: "1", url: urlOf(path), functions }] });
+const reportAt = (url, ...functions) => ({ result: [{ scriptId: "1", url, functions }] });
+
+const report = (path, ...functions) => reportAt(urlOf(path), ...functions);
 
 const measure = (reports, sources = { "src/a.ts": TEN_LINES }) => measureV8(reports, {
   root: ROOT,
@@ -83,6 +85,24 @@ test("a function, branch and line count as run when any one process ran them, an
   }
 });
 
+// A test that imports a source again under a query or a hash gets a second script of the same file, which Node's own coverage reports as a second record.
+test("one source loaded under several urls counts as one file, run where any copy ran it", () => {
+  const url = urlOf("src/a.ts");
+  const unrunMiddle = fn("", true, [0, 100, 1], [30, 70, 0]);
+  const unrunStart = fn("", true, [0, 100, 1], [0, 40, 0]);
+  const unrunEnd = fn("", true, [0, 100, 1], [60, 100, 0]);
+  const acrossProcesses = [reportAt(url, unrunMiddle), reportAt(`${url}?fresh=1`, unrunStart)];
+  for (const order of orders(acrossProcesses)) {
+    assert.deepEqual(measure(order), { overall: at(1, 1, 0), files: { "src/a.ts": at(1, 1, 0) } });
+  }
+  const oneProcess = { result: [
+    { scriptId: "1", url, functions: [unrunMiddle] },
+    { scriptId: "2", url: `${url}?fresh=1`, functions: [unrunStart] },
+    { scriptId: "3", url: `${url}#again`, functions: [unrunEnd] },
+  ] };
+  assert.deepEqual(measure([oneProcess]), { overall: at(0, 0, 0), files: { "src/a.ts": at(0, 0, 0) } });
+});
+
 // What V8 reports for this source when f(false) runs, and what Node itself counts for it: 2 of 7 lines, 1 of 3 branches and 1 of 2 functions uncovered.
 const ONE_RUN_SOURCE = "export const f = (x) => {\n  if (x) {\n    return 1;\n  }\n  return 2;\n};\nexport const g = () => 3;\n";
 
@@ -109,4 +129,12 @@ test("merging leaves the reports it is given as they were", () => {
   const before = JSON.parse(JSON.stringify(DISAGREEING));
   measure(DISAGREEING);
   assert.deepEqual(DISAGREEING, before);
+});
+
+test("a measurement whose files do not add up to its overall is refused", () => {
+  assert.deepEqual(measurement([["src/a.ts", at(1, 0, 0)], ["src/b.ts", at(2, 1, 0)]]), {
+    overall: at(3, 1, 0),
+    files: { "src/a.ts": at(1, 0, 0), "src/b.ts": at(2, 1, 0) },
+  });
+  assert.throws(() => measurement([["src/a.ts", at(2, 1, 0)], ["src/a.ts", at(1, 1, 0)]]), /overall lines is 3 uncovered but the files sum to 1: two entries share a path/);
 });

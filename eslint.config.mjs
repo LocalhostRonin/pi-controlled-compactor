@@ -12,7 +12,7 @@ const dynamicImportMessage = 'Imports are static: import() and typeof import("..
 const coreMessage = 'src/core/ is pure and imports only its own files (./...): no Pi, no node modules, no ../store, no ../pi.'
 const storeMessage = 'src/store/ imports src/core/ (../core/...), its own files, node:fs, node:fs/promises and node:path only.'
 const rootMessage = 'src/index.ts only re-exports from ./pi/... and ./core/...; it holds no logic and imports nothing else.'
-const piLayerMessage = 'src/pi/ must not import src/index.ts: the entry file imports src/pi/, never the reverse.'
+const piLayerMessage = 'src/pi/ imports src/core/ (../core/...), src/store/ (../store/...), its own files (./...) and Pi (@earendil-works/*) only; it must not import src/index.ts: the entry file imports src/pi/, never the reverse.'
 const climbMessage = 'An import path may not step up in the middle (a/../b): name the target directly, so the layer rules see where it lands.'
 
 const moduleNames = names => `/^(${names.join('|').replaceAll('/', '\\/')})$/`
@@ -121,7 +121,7 @@ export default defineConfig(
     files: ['src/pi/**/*.{ts,tsx,mts,cts}'],
     rules: {
       'no-restricted-syntax': syntaxRules({ pi: false }),
-      'no-restricted-imports': importRules({ paths: bannedFs, patterns: [{ regex: '^\\.\\./index(\\.|$)', message: piLayerMessage, caseSensitive: true }, climbing] }),
+      'no-restricted-imports': importRules({ paths: bannedFs, patterns: allowOnly(['\\./', '\\.\\./core/', '\\.\\./store/', '@earendil-works/'], piLayerMessage) }),
     },
   },
   {

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { ESLint } from "eslint";
 import { describe, expect, it } from "vitest";
@@ -369,6 +369,19 @@ describe("repo lint rules", () => {
       ].join("\n"),
       PI_FILE,
     );
+  });
+
+  it("keeps src/pi from naming the entry file in any spelling, imports only core, store, its own files and Pi, and accepts every import src/pi has", { timeout: LINT_TIMEOUT_MS }, async () => {
+    for (const target of ["../index.ts", ".././index.ts", "..//index.ts", "..", "../"]) {
+      await expectBanned(`import { x } from "${target}";\nexport const y = x;\n`, PI_FILE, "no-restricted-imports", "must not import src/index.ts");
+      await expectBanned(`export * from "${target}";\n`, PI_FILE, "no-restricted-imports", "must not import src/index.ts");
+    }
+    for (const target of ["../other.ts", "some-package", "node:path"]) {
+      await expectBanned(`import { x } from "${target}";\nexport const y = x;\n`, PI_FILE, "no-restricted-imports", "src/pi/ imports");
+    }
+    for (const name of readdirSync(resolve(root, "src/pi"))) {
+      await expectClear(readFileSync(resolve(root, "src/pi", name), "utf8"), `src/pi/${name}`);
+    }
   });
 });
 

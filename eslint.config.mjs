@@ -7,10 +7,10 @@ const timerMessage = 'Timers live only in the idle scheduler, src/idle-compact.t
 const timersModules = ['node:timers', 'timers', 'node:timers/promises', 'timers/promises']
 const timersModule = `/^(${timersModules.join('|').replaceAll('/', '\\/')})$/`
 
-const deferral = (names, outside = '') => {
+const deferral = names => {
   const name = `/^(${names.join('|')})$/`
   return {
-    selector: `:matches(Identifier[name=${name}], MemberExpression[computed=true] > Literal[value=${name}], MemberExpression[computed=true] > TemplateLiteral > TemplateElement[value.raw=${name}])${outside}`,
+    selector: `:matches(Identifier[name=${name}], MemberExpression[computed=true] > Literal[value=${name}], MemberExpression[computed=true] > TemplateLiteral > TemplateElement[value.raw=${name}])`,
     message: timerMessage,
   }
 }
@@ -105,13 +105,7 @@ export default defineConfig(
       globals: {
         process: 'readonly',
         console: 'readonly',
-        performance: 'readonly',
-        setTimeout: 'readonly',
-        clearTimeout: 'readonly',
         AbortController: 'readonly',
-        setImmediate: 'readonly',
-        queueMicrotask: 'readonly',
-        structuredClone: 'readonly',
       },
     },
   },

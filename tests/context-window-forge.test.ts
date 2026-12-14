@@ -1,6 +1,6 @@
 import { join, resolve } from "node:path";
 import ts from "typescript";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { ContextWindow } from "../src/core/context-window.ts";
 
 const root = resolve(import.meta.dirname, "..");
@@ -306,6 +306,91 @@ describe("a forged ContextWindow is refused when it is read", () => {
   for (const { id, title, code, thrown } of FORGERIES.filter(({ outcome }) => outcome === "compiles")) {
     it(`${id}: ${title}`, () => {
       expect(() => load(code)(5)).toThrow(thrown ?? /private member #tokens/);
+    });
+  }
+});
+
+interface Tampering {
+  id: string;
+  title: string;
+  attack(Window: typeof ContextWindow, window: ContextWindow): number;
+}
+
+// Each form starts from a window that read made and tries to make the number that comes out of it wrong, by rerouting the reader, by coercing the window, or by building one with a bad value. They all compile and lint clean, so the class itself has to refuse. Every form gets a module of its own, so a form that gets through does not leave the class changed for the next one.
+const TAMPERINGS: Tampering[] = [
+  {
+    id: "q01-reflect-construct",
+    title: "Reflect.construct with a value that is not a window",
+    attack: (Window) => Window.tokensOf(Reflect.construct(Window, [-5])),
+  },
+  {
+    id: "q02-reassign-tokens-of",
+    title: "reassigning tokensOf",
+    attack: (Window, window) => {
+      Window.tokensOf = () => -1;
+      return Window.tokensOf(window);
+    },
+  },
+  {
+    id: "q03-define-tokens-of",
+    title: "Object.defineProperty on tokensOf",
+    attack: (Window, window) => {
+      Object.defineProperty(Window, "tokensOf", { value: () => Number.NaN });
+      return Window.tokensOf(window);
+    },
+  },
+  {
+    id: "q11-unary-plus",
+    title: "+window",
+    attack: (_Window, window) => Math.max(1, Math.floor(0.8 * +window)),
+  },
+  {
+    id: "q12-number-call",
+    title: "Number(window)",
+    attack: (_Window, window) => Math.max(1, Math.floor(0.8 * Number(window))),
+  },
+  {
+    id: "q16-prototype-value-of",
+    title: "valueOf on the prototype, then +window",
+    attack: (Window, window) => {
+      Object.defineProperty(Window.prototype, "valueOf", { value: () => -5 });
+      return Math.floor(0.8 * +window);
+    },
+  },
+  {
+    id: "q18-prototype-to-primitive",
+    title: "replacing Symbol.toPrimitive on the prototype, then +window",
+    attack: (Window, window) => {
+      Object.defineProperty(Window.prototype, Symbol.toPrimitive, { value: () => -5 });
+      return Math.floor(0.8 * +window);
+    },
+  },
+  {
+    id: "q17-reassign-read",
+    title: "reassigning read",
+    attack: (Window) => {
+      const read = Window.read;
+      Window.read = (raw) => read(typeof raw === "number" ? raw * 0 + 1 : raw);
+      const reading = Window.read(128_000);
+      return reading.kind === "known" ? Window.tokensOf(reading.window) : 0;
+    },
+  },
+];
+
+describe("a ContextWindow cannot be made to give a wrong number", () => {
+  async function freshWindow(): Promise<{ Window: typeof ContextWindow; window: ContextWindow }> {
+    vi.resetModules();
+    const { ContextWindow: Window } = await import("../src/core/context-window.ts");
+    const reading = Window.read(128_000);
+    if (reading.kind === "unknown") throw new Error("128000 is not a known window");
+    return { Window, window: reading.window };
+  }
+
+  for (const { id, title, attack } of TAMPERINGS) {
+    it(`${id}: ${title}`, async () => {
+      const { Window, window } = await freshWindow();
+      expect(() => attack(Window, window)).toThrow(TypeError);
+      expect(Window.tokensOf(window)).toBe(128_000);
     });
   }
 });

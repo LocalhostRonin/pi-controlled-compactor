@@ -4,6 +4,7 @@
  */
 
 import assert from "node:assert/strict";
+import { inspect } from "node:util";
 import { ContextWindow } from "../src/core/context-window.ts";
 import type { WindowReading } from "../src/core/context-window.ts";
 import { readContextWindow } from "../src/pi/model-window.ts";
@@ -15,6 +16,12 @@ export interface Check {
 
 export function knownTokens(reading: WindowReading): number | undefined {
   return reading.kind === "known" ? ContextWindow.tokensOf(reading.window) : undefined;
+}
+
+function windowOf(tokens: number): ContextWindow {
+  const reading = ContextWindow.read(tokens);
+  if (reading.kind === "unknown") throw new Error(`${tokens} is not a known window`);
+  return reading.window;
 }
 
 export const checks: readonly Check[] = [
@@ -62,7 +69,31 @@ export const checks: readonly Check[] = [
     run() {
       const forgeries: unknown[] = [5, 0, "5", {}, { tokens: 5 }, [5], null, undefined, Object.create(ContextWindow.prototype)];
       for (const forged of forgeries) {
-        assert.throws(() => ContextWindow.tokensOf(forged as ContextWindow), TypeError, String(forged));
+        assert.throws(() => ContextWindow.tokensOf(forged as ContextWindow), TypeError, inspect(forged));
+      }
+    },
+  },
+  {
+    name: "a real window refuses to be turned into a number, so arithmetic on one throws instead of giving NaN",
+    run() {
+      const window = windowOf(128_000);
+      assert.throws(() => +window, /ContextWindow\.tokensOf/);
+      assert.throws(() => Number(window), /ContextWindow\.tokensOf/);
+      assert.equal(ContextWindow.tokensOf(window), 128_000);
+    },
+  },
+  {
+    name: "the class and its prototype are frozen, so no module can reroute the reader",
+    run() {
+      assert.ok(Object.isFrozen(ContextWindow));
+      assert.ok(Object.isFrozen(ContextWindow.prototype));
+    },
+  },
+  {
+    name: "a window built behind the type checker's back is refused unless it is a positive whole number",
+    run() {
+      for (const tokens of [0, -5, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 2, "5", null, undefined]) {
+        assert.throws(() => Reflect.construct(ContextWindow, [tokens]), TypeError, String(tokens));
       }
     },
   },

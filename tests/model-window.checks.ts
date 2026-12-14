@@ -90,6 +90,12 @@ export const checks: readonly Check[] = [
     },
   },
   {
+    name: "a window that read made is frozen, so no module can give it a reader of its own",
+    run() {
+      assert.ok(Object.isFrozen(windowOf(128_000)));
+    },
+  },
+  {
     name: "a window built behind the type checker's back is refused unless it is a positive whole number",
     run() {
       for (const tokens of [0, -5, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 2, "5", null, undefined]) {

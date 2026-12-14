@@ -375,6 +375,22 @@ const TAMPERINGS: Tampering[] = [
       return reading.kind === "known" ? Window.tokensOf(reading.window) : 0;
     },
   },
+  {
+    id: "q23-instance-to-primitive",
+    title: "defining Symbol.toPrimitive on a window, then +window",
+    attack: (_Window, window) => {
+      Object.defineProperty(window, Symbol.toPrimitive, { value: () => -4 });
+      return Math.floor(0.8 * +window);
+    },
+  },
+  {
+    id: "q24-instance-set-prototype",
+    title: "swapping the prototype of a window for one with valueOf, then Number(window)",
+    attack: (_Window, window) => {
+      Object.setPrototypeOf(window, { valueOf: () => -4 });
+      return Math.floor(0.8 * Number(window));
+    },
+  },
 ];
 
 describe("a ContextWindow cannot be made to give a wrong number", () => {

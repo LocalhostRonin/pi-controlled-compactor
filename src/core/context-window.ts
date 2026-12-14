@@ -8,6 +8,7 @@ export class ContextWindow {
   private constructor(tokens: number) {
     if (!isWindowSize(tokens)) throw new TypeError("a ContextWindow holds a positive whole number of tokens");
     this.#tokens = tokens;
+    Object.freeze(this);
   }
 
   static read(raw: unknown): WindowReading {

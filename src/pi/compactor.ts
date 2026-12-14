@@ -1,23 +1,20 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { CompactionResult, SessionBeforeCompactEvent } from "@earendil-works/pi-coding-agent";
-import {
-  DEFAULT_IDLE_AFTER_MINUTES,
-  DEFAULT_IDLE_MIN_CONTEXT_TOKENS,
-  describeIdleSource,
-  getSessionProfile,
-  resolveIdleCompact,
-  resolveProfile,
-  SESSION_PROFILE_ENTRY,
-} from "../core/config.ts";
-import type { CompactProfile, IdleCompactConfig, IdleCompactOptions, SessionProfileEntry } from "../core/config.ts";
+import { describeIdleSource, hasProfile, resolveIdle, resolveSummarizer } from "../core/config-resolve.ts";
+import type { LoadedConfig, ModelRef, Selection } from "../core/config-resolve.ts";
+import { DEFAULT_SETTINGS } from "../core/config-schema.ts";
+import type { ConfigLayer, Summarizer } from "../core/config-schema.ts";
+import { getSessionProfile, NATIVE_SESSION_PROFILE, SESSION_PROFILE_ENTRY } from "../core/session-profile.ts";
+import type { SessionProfileEntry } from "../core/session-profile.ts";
 import { compactStatusLabel } from "../core/status-labels.ts";
-import { CompactInputBudgetError, hasPrompt } from "../core/summary.ts";
-import { loadProfileConfig, updateUserIdleDefault } from "../store/config-files.ts";
+import { CompactInputBudgetError, hasPrompt, interceptsCompaction, summarizerModel } from "../core/summary.ts";
+import type { ConfiguredSummarizer } from "../core/summary.ts";
+import { loadConfig, updateUserIdleDefault } from "../store/config-files.ts";
 import { createCompactStatusTracker } from "./compact-status.ts";
 import type { StatusPort } from "./compact-status.ts";
 import { reportConfiguredFailure } from "./diagnostic.ts";
 import type { ReportPort } from "./diagnostic.ts";
-import type { IdleCompactScheduler, IdlePort } from "./idle-compact.ts";
+import type { IdleCompactOptions, IdleCompactScheduler, IdlePort } from "./idle-compact.ts";
 import { summarizeWithPiPrompt } from "./summary-adapter.ts";
 import type { CompactSummaryAdapter, PromptSummaryRequest, SummarizerPort } from "./summary-adapter.ts";
 
@@ -25,6 +22,7 @@ export interface SessionPort extends ReportPort, StatusPort, IdlePort {
   model(): Model<Api> | undefined;
   findModel(provider: string, modelId: string): Model<Api> | undefined;
   cwd(): string;
+  sessionId(): string;
   isProjectTrusted(): boolean;
   customEntries(): readonly SessionProfileEntry[];
   summarizer: SummarizerPort;
@@ -51,22 +49,27 @@ export interface Compactor {
   idleCommand(args: string, session: SessionPort): Promise<void>;
 }
 
-function activeChatModel(session: SessionPort): string | undefined {
+function modelRefOf(session: SessionPort): ModelRef | undefined {
   const model = session.model();
-  return model ? `${model.provider}/${model.id}` : undefined;
+  return model ? { provider: model.provider, modelId: model.id } : undefined;
 }
 
-function chooseModel(profile: CompactProfile, session: SessionPort): Model<Api> {
-  if (!profile.model) {
+function selectionOf(session: SessionPort, profile: string | undefined): Selection {
+  return { sessionId: session.sessionId(), profile };
+}
+
+function chooseModel(summarizer: ConfiguredSummarizer, session: SessionPort): Model<Api> {
+  const configured = summarizerModel(summarizer);
+  if (configured === undefined) {
     const chat = session.model();
     if (!chat) throw new Error("No chat model is available for configured compaction");
     return chat;
   }
-  const separator = profile.model.indexOf("/");
-  const provider = profile.model.slice(0, separator);
-  const modelId = profile.model.slice(separator + 1);
+  const separator = configured.indexOf("/");
+  const provider = configured.slice(0, separator);
+  const modelId = configured.slice(separator + 1);
   const model = session.findModel(provider, modelId);
-  if (!model) throw new Error(`Configured compaction model ${JSON.stringify(profile.model)} is not available`);
+  if (!model) throw new Error(`Configured compaction model ${JSON.stringify(configured)} is not available`);
   return model;
 }
 
@@ -85,9 +88,9 @@ function validateResult(
 
 const GENERIC_SUMMARIZER_LABEL = "configured summarizer";
 
-function summarizerStatusDetail(session: SessionPort, profile: CompactProfile): string {
+function summarizerStatusDetail(session: SessionPort, summarizer: ConfiguredSummarizer): string {
   try {
-    return chooseModel(profile, session).id;
+    return chooseModel(summarizer, session).id;
   } catch {
     return GENERIC_SUMMARIZER_LABEL;
   }
@@ -101,24 +104,20 @@ function configErrorMessage(error: unknown): string {
 async function runConfiguredSummary(
   event: SessionBeforeCompactEvent,
   session: SessionPort,
-  profile: CompactProfile,
+  summarizer: ConfiguredSummarizer,
   adapter: CompactSummaryAdapter,
 ): Promise<Awaited<ReturnType<typeof summarizeWithPiPrompt>>> {
   let result: Awaited<ReturnType<typeof summarizeWithPiPrompt>>;
-  if (hasPrompt(profile)) {
-    const model = chooseModel(profile, session);
-    const request: PromptSummaryRequest = { event, session: session.summarizer, model, profile };
+  if (hasPrompt(summarizer)) {
+    const model = chooseModel(summarizer, session);
+    const request: PromptSummaryRequest = { event, session: session.summarizer, model, summarizer };
     result = await adapter.summarize(request);
   } else {
-    const model = chooseModel(profile, session);
-    result = await summarizeWithPiPrompt({ event, session: session.summarizer, model, profile });
+    const model = chooseModel(summarizer, session);
+    result = await summarizeWithPiPrompt({ event, session: session.summarizer, model, summarizer });
   }
   validateResult(event, result);
   return result;
-}
-
-function interceptsCompaction(profile: CompactProfile | undefined): profile is CompactProfile {
-  return profile !== undefined && profile.mode !== "native" && (Boolean(profile.model) || Boolean(profile.prompt));
 }
 
 function getCurrentSessionProfile(session: SessionPort): string | undefined {
@@ -136,8 +135,8 @@ async function setSessionProfile(args: string, command: CommandPort, agentDir: s
     command.notify("Compaction profile override cleared; inherited settings apply.", "info");
     return;
   }
-  if (requested === "native") {
-    command.appendEntry(SESSION_PROFILE_ENTRY, { version: 1, profile: "native" });
+  if (requested === NATIVE_SESSION_PROFILE) {
+    command.appendEntry(SESSION_PROFILE_ENTRY, { version: 1, profile: NATIVE_SESSION_PROFILE });
     command.notify("This session's compaction now uses Pi's native behavior.", "info");
     return;
   }
@@ -146,10 +145,8 @@ async function setSessionProfile(args: string, command: CommandPort, agentDir: s
     return;
   }
   try {
-    const config = await loadProfileConfig(agentDir, command.cwd(), command.isProjectTrusted());
-    if (!config.project.profiles?.[requested] && !config.user.profiles?.[requested]) {
-      throw new Error(`Unknown compaction profile ${JSON.stringify(requested)}`);
-    }
+    const config = await loadConfig(agentDir, command.cwd(), command.isProjectTrusted());
+    if (!hasProfile(config, requested)) throw new Error(`Unknown compaction profile ${JSON.stringify(requested)}`);
     command.appendEntry(SESSION_PROFILE_ENTRY, { version: 1, profile: requested });
     command.notify(`Compaction profile set for this session: ${requested}`, "info");
   } catch (error) {
@@ -161,12 +158,21 @@ function describeIdle(policy: { afterIdleMinutes: number; minContextTokens: numb
   return policy ? `on, after ${policy.afterIdleMinutes} min idle, at least ${policy.minContextTokens} context tokens` : "off";
 }
 
-function describeGlobalIdle(config: IdleCompactConfig | undefined): string {
+function describeGlobalIdle(config: ConfigLayer["idle"]): string {
   if (!config || config.enabled === false) return "off";
   return describeIdle({
-    afterIdleMinutes: config.afterIdleMinutes ?? DEFAULT_IDLE_AFTER_MINUTES,
-    minContextTokens: config.minContextTokens ?? DEFAULT_IDLE_MIN_CONTEXT_TOKENS,
+    afterIdleMinutes: config.afterIdleMinutes ?? DEFAULT_SETTINGS.idle.afterIdleMinutes,
+    minContextTokens: config.minContextTokens ?? DEFAULT_SETTINGS.idle.minContextTokens,
   });
+}
+
+function idlePolicyFrom(config: LoadedConfig, session: SessionPort, sessionProfile: string | undefined): IdleCompactOptions | undefined {
+  if (sessionProfile === NATIVE_SESSION_PROFILE) return undefined;
+  if (sessionProfile !== undefined && !hasProfile(config, sessionProfile)) {
+    throw new Error(`Unknown compaction profile ${JSON.stringify(sessionProfile)}`);
+  }
+  const idle = resolveIdle(config, modelRefOf(session), selectionOf(session, sessionProfile));
+  return idle.enabled ? { afterIdleMinutes: idle.afterIdleMinutes, minContextTokens: idle.minContextTokens } : undefined;
 }
 
 async function runIdleCommand(args: string, session: SessionPort, agentDir: string): Promise<void> {
@@ -196,14 +202,14 @@ async function runIdleCommand(args: string, session: SessionPort, agentDir: stri
       session.notify(usage, "error");
       return;
     }
-    const config = await loadProfileConfig(agentDir, session.cwd(), session.isProjectTrusted());
+    const config = await loadConfig(agentDir, session.cwd(), session.isProjectTrusted());
     const sessionProfile = getCurrentSessionProfile(session);
-    const chatModel = activeChatModel(session);
-    const effective = resolveIdleCompact(config, chatModel, sessionProfile);
-    const source = describeIdleSource(config, chatModel, sessionProfile);
+    const model = modelRefOf(session);
+    const effective = idlePolicyFrom(config, session, sessionProfile);
+    const source = sessionProfile === NATIVE_SESSION_PROFILE ? "session profile native" : describeIdleSource(config, model, selectionOf(session, sessionProfile));
     const lines = [
-      `Idle compaction for all chats: ${describeGlobalIdle(config.user.default?.idleCompact)}.`,
-      `This session (${chatModel ?? "no model"}): ${describeIdle(effective)}${source ? `, set by ${source}` : ""}.`,
+      `Idle compaction for all chats: ${describeGlobalIdle(config.user.default?.idle)}.`,
+      `This session (${model ? `${model.provider}/${model.modelId}` : "no model"}): ${describeIdle(effective)}${source ? `, set by ${source}` : ""}.`,
     ];
     if (action !== "status") lines.push("It applies from the end of the next turn.");
     session.notify(lines.join("\n"), "info");
@@ -214,8 +220,8 @@ async function runIdleCommand(args: string, session: SessionPort, agentDir: stri
 
 export async function resolveIdlePolicy(agentDir: string, session: SessionPort): Promise<IdleCompactOptions | undefined> {
   const sessionProfile = getCurrentSessionProfile(session);
-  const config = await loadProfileConfig(agentDir, session.cwd(), session.isProjectTrusted());
-  return resolveIdleCompact(config, activeChatModel(session), sessionProfile);
+  const config = await loadConfig(agentDir, session.cwd(), session.isProjectTrusted());
+  return idlePolicyFrom(config, session, sessionProfile);
 }
 
 export function createCompactor({ agentDir, adapter, idle }: CompactorOptions): Compactor {
@@ -223,15 +229,20 @@ export function createCompactor({ agentDir, adapter, idle }: CompactorOptions): 
   return {
     async beforeCompact(event, session) {
       const idleTriggered = idle.consumeIdleTrigger();
-      let profile: CompactProfile | undefined;
+      let summarizer: Summarizer;
       try {
         const sessionProfile = getCurrentSessionProfile(session);
-        if (sessionProfile === "native") {
+        if (sessionProfile === NATIVE_SESSION_PROFILE) {
           status.clearOnNativePassThrough(session);
           return undefined;
         }
-        const config = await loadProfileConfig(agentDir, session.cwd(), session.isProjectTrusted());
-        profile = resolveProfile(config, activeChatModel(session), sessionProfile);
+        const config = await loadConfig(agentDir, session.cwd(), session.isProjectTrusted());
+        if (sessionProfile !== undefined && !hasProfile(config, sessionProfile)) {
+          throw new Error(
+            `This session selected compaction profile ${JSON.stringify(sessionProfile)}, which is no longer configured. Run /compact-profile reset or choose another profile`,
+          );
+        }
+        summarizer = resolveSummarizer(config, modelRefOf(session), selectionOf(session, sessionProfile));
       } catch (error) {
         status.clearOnNativePassThrough(session);
         if (!event.signal.aborted) {
@@ -243,18 +254,18 @@ export function createCompactor({ agentDir, adapter, idle }: CompactorOptions): 
         return { cancel: true };
       }
 
-      if (!interceptsCompaction(profile)) {
+      if (!interceptsCompaction(summarizer)) {
         status.clearOnNativePassThrough(session);
         return undefined;
       }
 
-      status.begin(session, compactStatusLabel(idleTriggered ? "idle" : event.reason, summarizerStatusDetail(session, profile)));
+      status.begin(session, compactStatusLabel(idleTriggered ? "idle" : event.reason, summarizerStatusDetail(session, summarizer)));
       try {
-        const compaction = await runConfiguredSummary(event, session, profile, adapter);
+        const compaction = await runConfiguredSummary(event, session, summarizer, adapter);
         return { compaction };
       } catch (error) {
         if (event.signal.aborted) return { cancel: true };
-        if (profile.failurePolicy === "native") {
+        if (summarizer.failurePolicy === "native") {
           reportConfiguredFailure(
             session,
             "Configured compaction could not produce a summary; using Pi's native summarizer because failurePolicy is native.",

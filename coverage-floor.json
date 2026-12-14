@@ -1,8 +1,8 @@
 {
   "vitest": {
     "overall": {
-      "lines": { "uncovered": 31 },
-      "branches": { "uncovered": 74 },
+      "lines": { "uncovered": 20 },
+      "branches": { "uncovered": 43 },
       "functions": { "uncovered": 4 }
     },
     "files": {
@@ -21,9 +21,9 @@
         "branches": { "uncovered": 0 },
         "functions": { "uncovered": 0 }
       },
-      "src/core/config.ts": {
-        "lines": { "uncovered": 7 },
-        "branches": { "uncovered": 25 },
+      "src/core/session-profile.ts": {
+        "lines": { "uncovered": 0 },
+        "branches": { "uncovered": 0 },
         "functions": { "uncovered": 0 }
       },
       "src/core/status-labels.ts": {
@@ -47,8 +47,8 @@
         "functions": { "uncovered": 0 }
       },
       "src/pi/compactor.ts": {
-        "lines": { "uncovered": 8 },
-        "branches": { "uncovered": 14 },
+        "lines": { "uncovered": 7 },
+        "branches": { "uncovered": 10 },
         "functions": { "uncovered": 0 }
       },
       "src/pi/diagnostic.ts": {
@@ -66,14 +66,19 @@
         "branches": { "uncovered": 0 },
         "functions": { "uncovered": 0 }
       },
+      "src/pi/model-window.ts": {
+        "lines": { "uncovered": 0 },
+        "branches": { "uncovered": 0 },
+        "functions": { "uncovered": 0 }
+      },
       "src/pi/summary-adapter.ts": {
-        "lines": { "uncovered": 8 },
+        "lines": { "uncovered": 6 },
         "branches": { "uncovered": 23 },
         "functions": { "uncovered": 1 }
       },
       "src/store/config-files.ts": {
-        "lines": { "uncovered": 1 },
-        "branches": { "uncovered": 2 },
+        "lines": { "uncovered": 0 },
+        "branches": { "uncovered": 0 },
         "functions": { "uncovered": 0 }
       }
     },
@@ -82,7 +87,7 @@
   "node": {
     "overall": {
       "lines": { "uncovered": 0 },
-      "branches": { "uncovered": 3 },
+      "branches": { "uncovered": 2 },
       "functions": { "uncovered": 0 }
     },
     "files": {
@@ -101,9 +106,9 @@
         "branches": { "uncovered": 0 },
         "functions": { "uncovered": 0 }
       },
-      "src/core/config.ts": {
+      "src/core/session-profile.ts": {
         "lines": { "uncovered": 0 },
-        "branches": { "uncovered": 1 },
+        "branches": { "uncovered": 0 },
         "functions": { "uncovered": 0 }
       },
       "src/core/status-labels.ts": {
@@ -142,6 +147,11 @@
         "functions": { "uncovered": 0 }
       },
       "src/pi/idle-compact.ts": {
+        "lines": { "uncovered": 0 },
+        "branches": { "uncovered": 0 },
+        "functions": { "uncovered": 0 }
+      },
+      "src/pi/model-window.ts": {
         "lines": { "uncovered": 0 },
         "branches": { "uncovered": 0 },
         "functions": { "uncovered": 0 }

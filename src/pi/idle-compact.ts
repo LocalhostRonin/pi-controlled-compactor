@@ -1,5 +1,7 @@
-import type { IdleCompactOptions } from "../core/config.ts";
+import type { ResolvedIdle } from "../core/config-resolve.ts";
 import type { RunMode } from "./compact-status.ts";
+
+export type IdleCompactOptions = Pick<ResolvedIdle, "afterIdleMinutes" | "minContextTokens">;
 
 export interface IdlePort {
   mode(): RunMode;

@@ -41,8 +41,11 @@ function summarizer({ completions = [], streams = [], thinking = undefined, onRe
 
 const MODEL = fakeModel("other", "summarizer");
 
-function request(session, { event = compactEvent(), model = MODEL, profile = { prompt: "summarize {{conversation}}" } } = {}) {
-  return { event, session, model, profile };
+const sameModel = (rest) => ({ mode: "same-model", ...rest });
+const specified = (model, rest = {}) => ({ mode: "specified", models: [model], ...rest });
+
+function request(session, { event = compactEvent(), model = MODEL, summarizer = sameModel({ prompt: "summarize {{conversation}}" }) } = {}) {
+  return { event, session, model, summarizer };
 }
 
 test("a replacement prompt gets its own request, the file tags appended, and a result that keeps pi's boundary", async () => {
@@ -86,11 +89,11 @@ test("each replacement request gets a fresh session id, and the output cap follo
   assert.notEqual(session.completed[0].options.sessionId, session.completed[1].options.sessionId);
 });
 
-test("a reasoning model is asked to reason at the profile's level, else the chat session's, and never when that is off", async () => {
+test("a reasoning model is asked to reason at the summarizer's level, else the chat session's, and never when that is off", async () => {
   const reasoning = fakeModel("other", "thinker", { reasoning: true });
-  const asked = async (thinking, profile) => {
+  const asked = async (thinking, configured) => {
     const session = summarizer({ thinking });
-    await promptSummaryAdapter.summarize(request(session, { model: reasoning, profile: { prompt: "{{conversation}}", ...profile } }));
+    await promptSummaryAdapter.summarize(request(session, { model: reasoning, summarizer: sameModel({ prompt: "{{conversation}}", ...configured }) }));
     return session.completed[0].options.reasoning;
   };
   assert.equal(await asked("low", { thinkingLevel: "high" }), "high");
@@ -150,7 +153,7 @@ test("a replacement request that cannot fit the model is refused before the mode
   const session = summarizer();
   const tight = fakeModel("other", "tight", { contextWindow: 1000 });
   const budget = (1000 - 819) * 3 - SUMMARY_SYSTEM_PROMPT.length;
-  await assert.rejects(promptSummaryAdapter.summarize(request(session, { model: tight, profile: { prompt: "summarize {{conversation}} " + "pad ".repeat(400) } })), (error) => {
+  await assert.rejects(promptSummaryAdapter.summarize(request(session, { model: tight, summarizer: sameModel({ prompt: "summarize {{conversation}} " + "pad ".repeat(400) }) })), (error) => {
     assert.ok(error instanceof CompactInputBudgetError);
     const sized = /^Compact replacement request is (\d+) characters; model input budget is (\d+)$/.exec(error.message);
     assert.ok(sized, error.message);
@@ -179,7 +182,7 @@ test("a model with no usable context window, or a reserve with no room for outpu
 test("a replacement prompt with a placeholder pi does not fill is refused before the model is called", async () => {
   const session = summarizer();
   await assert.rejects(
-    promptSummaryAdapter.summarize(request(session, { profile: { prompt: "summarize {{history}}" } })),
+    promptSummaryAdapter.summarize(request(session, { summarizer: sameModel({ prompt: "summarize {{history}}" }) })),
     { message: "Unsupported compact prompt placeholder {{history}}" },
   );
   assert.equal(session.completed.length, 0);
@@ -198,7 +201,7 @@ test("a cancelled compaction stops a replacement prompt before the call and disc
 
 test("pi's own prompt runs against the chosen model and comes back with its file tags and a stage that names that model", async () => {
   const session = summarizer({ streams: [assistantResponse("native summary text")] });
-  const result = await summarizeWithPiPrompt(request(session, { profile: { model: "other/summarizer" } }));
+  const result = await summarizeWithPiPrompt(request(session, { summarizer: specified("other/summarizer") }));
   assert.equal(result.summary, "native summary text\n\n<read-files>\nsrc/a.ts\n</read-files>\n\n<modified-files>\nsrc/b.ts\n</modified-files>");
   assert.equal(result.firstKeptEntryId, "keep-1");
   assert.equal(result.tokensBefore, 128);
@@ -214,29 +217,29 @@ test("pi's own prompt runs against the chosen model and comes back with its file
   assert.equal(session.completed.length, 0);
 });
 
-test("pi's prompt carries the earlier compaction's files, and asks a reasoning model to reason at the profile's level", async () => {
+test("pi's prompt carries the earlier compaction's files, and asks a reasoning model to reason at the summarizer's level", async () => {
   const session = summarizer({ thinking: "low" });
   const event = compactEvent({
     branchEntries: [{ type: "compaction", details: { readFiles: ["older-read.ts", 5], modifiedFiles: ["older-write.ts", null] } }],
   });
   const reasoning = fakeModel("other", "thinker", { reasoning: true });
-  const result = await summarizeWithPiPrompt(request(session, { event, model: reasoning, profile: { model: "other/thinker", thinkingLevel: "high" } }));
+  const result = await summarizeWithPiPrompt(request(session, { event, model: reasoning, summarizer: specified("other/thinker", { thinkingLevel: "high" }) }));
   assert.deepEqual(result.details.readFiles, ["older-read.ts", "src/a.ts"]);
   assert.deepEqual(result.details.modifiedFiles, ["older-write.ts", "src/b.ts"]);
   assert.equal(session.streamed[0].options.reasoning, "high");
 
   const inherited = summarizer({ thinking: "medium" });
-  await summarizeWithPiPrompt(request(inherited, { model: reasoning, profile: { model: "other/thinker" } }));
+  await summarizeWithPiPrompt(request(inherited, { model: reasoning, summarizer: specified("other/thinker") }));
   assert.equal(inherited.streamed[0].options.reasoning, "medium");
   const off = summarizer({ thinking: "off" });
-  await summarizeWithPiPrompt(request(off, { model: reasoning, profile: { model: "other/thinker" } }));
+  await summarizeWithPiPrompt(request(off, { model: reasoning, summarizer: specified("other/thinker") }));
   assert.equal("reasoning" in off.streamed[0].options, false);
 });
 
 test("pi's prompt refuses a summary that is cut off, empty, or calls a tool, and says which run it was", async () => {
   const refused = async (response, message) => {
     const session = summarizer({ streams: [response] });
-    await assert.rejects(summarizeWithPiPrompt(request(session, { profile: { model: "other/summarizer" } })), { message });
+    await assert.rejects(summarizeWithPiPrompt(request(session, { summarizer: specified("other/summarizer") })), { message });
   };
   await refused(assistantResponse("partial", "length"), `${PI_PROMPT_REFUSAL} ended with length`);
   await refused(assistantResponse("", "stop", [TOOL_CALL]), `${PI_PROMPT_REFUSAL} attempted to call a tool`);
@@ -278,7 +281,7 @@ test("pi's prompt refuses history that cannot fit the model, counting the previo
   const budget = (3000 - 819) * 3 - 4096;
   const fitting = compactEvent({ preparation: preparation({ messagesToSummarize: [{ role: "user", content: "x".repeat(budget - 400), timestamp: 1 }] }) });
   const session = summarizer();
-  await summarizeWithPiPrompt(request(session, { event: fitting, model: roomy, profile: { model: "other/roomy" } }));
+  await summarizeWithPiPrompt(request(session, { event: fitting, model: roomy, summarizer: specified("other/roomy") }));
   assert.equal(session.streamed.length, 1, "history alone fits");
 
   const withExtras = compactEvent({
@@ -310,7 +313,7 @@ test("a split turn with no history to summarize is budgeted on its prefix alone 
       turnPrefixMessages: [{ role: "user", content: "the long turn", timestamp: 2 }],
     }),
   });
-  const result = await summarizeWithPiPrompt(request(session, { event, profile: { model: "other/summarizer" } }));
+  const result = await summarizeWithPiPrompt(request(session, { event, summarizer: specified("other/summarizer") }));
   assert.equal(session.streamed.length, 1);
   assert.match(result.summary, /^No prior history\.\n\n> \[HISTORY\] [^\n]*before the split turn[^\n]*\n\n---\n\n\*\*Turn Context \(split turn\):\*\*\n\n> \[TURN_PREFIX\] [^\n]*earlier part of the split turn[^\n]*\n\nprefix summary/);
 });
@@ -318,7 +321,7 @@ test("a split turn with no history to summarize is budgeted on its prefix alone 
 test("a model without an output limit still gets a budget from the reserve", async () => {
   const unlimited = fakeModel("other", "unlimited", { maxTokens: 0, contextWindow: 3000 });
   const session = summarizer();
-  await summarizeWithPiPrompt(request(session, { model: unlimited, profile: { model: "other/unlimited" } }));
+  await summarizeWithPiPrompt(request(session, { model: unlimited, summarizer: specified("other/unlimited") }));
   assert.equal(session.streamed.length, 1);
   const tooBig = compactEvent({ preparation: preparation({ messagesToSummarize: [{ role: "user", content: "x".repeat(5000), timestamp: 1 }] }) });
   await budgetRefusal(tooBig, unlimited, new RegExp(`model input budget is ${(3000 - 819) * 3 - 4096}\\.`));
@@ -333,7 +336,7 @@ test("only a summary with exactly one split marker is labelled, so a quoted mark
   });
   const run = async (history) => {
     const session = summarizer({ streams: [assistantResponse(history), assistantResponse("newer prefix")] });
-    return (await summarizeWithPiPrompt(request(session, { event: splitEvent(), profile: { model: "other/summarizer" } }))).summary;
+    return (await summarizeWithPiPrompt(request(session, { event: splitEvent(), summarizer: specified("other/summarizer") }))).summary;
   };
   const quoted = await run(`History quotes the marker${SPLIT_TURN_MARKER}as a literal example`);
   assert.equal(quoted.split(SPLIT_TURN_MARKER).length, 3, "two markers: the quoted one and pi's own");

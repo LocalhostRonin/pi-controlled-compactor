@@ -18,8 +18,12 @@ import type {
   SessionCompactEvent,
   SessionCompactFailedEvent,
 } from "@earendil-works/pi-coding-agent";
-import { getSessionProfile } from "../src/core/config.ts";
+import { getSessionProfile } from "../src/core/session-profile.ts";
 import { registerControlledCompactor } from "../src/index.ts";
+
+const SUMMARIZER = `${OFFLINE_SUMMARIZER_PROVIDER_ID}/${OFFLINE_SUMMARIZER_MODEL_ID}`;
+
+const specified = (rest: object = {}) => ({ summarizer: { mode: "specified", models: [SUMMARIZER], ...rest } });
 
 function compactorExtension(paths: { cwd: string; agentDir: string }): InlineExtension {
   return {
@@ -88,7 +92,7 @@ test("actual AgentSession.compact routes model-only summaries to a fake alternat
   });
 
   try {
-    await writeProfile(harness.cwd, { default: { model: `${OFFLINE_SUMMARIZER_PROVIDER_ID}/${OFFLINE_SUMMARIZER_MODEL_ID}` } });
+    await writeProfile(harness.cwd, { version: 2, default: specified() });
     const ids = appendConversation(harness, [
       { user: "EARLY_TASK_KEEP_THIS_REQUIREMENT_AND_DECISION_".repeat(3), assistant: "EARLY_PROGRESS_FACT_".repeat(3) },
       { user: "RETAINED_TAIL_USER_FACT_".repeat(3), assistant: "RETAINED_TAIL_ASSISTANT_FACT_".repeat(3) },
@@ -131,7 +135,7 @@ test("two consecutive model-only split compactions keep source labels in Pi's vi
     createExtensions: (paths) => registerCompactAndObserver(paths, { beforeCompact: (event) => before.push(event) }),
   });
   try {
-    await writeProfile(harness.cwd, { default: { model: `${OFFLINE_SUMMARIZER_PROVIDER_ID}/${OFFLINE_SUMMARIZER_MODEL_ID}` } });
+    await writeProfile(harness.cwd, { version: 2, default: specified() });
     appendConversation(harness, [
       { user: "FIRST_OLD_TASK_".repeat(3), assistant: "FIRST_STATUS_PENDING_".repeat(3) },
       { user: "FIRST_RETAINED_REQUEST_".repeat(3), assistant: "FIRST_RETAINED_FACT_".repeat(3) },
@@ -178,12 +182,7 @@ test("a compact profile thinkingLevel reaches the fake alternate summarizer whil
   });
 
   try {
-    await writeProfile(harness.cwd, {
-      default: {
-        model: `${OFFLINE_SUMMARIZER_PROVIDER_ID}/${OFFLINE_SUMMARIZER_MODEL_ID}`,
-        thinkingLevel: "high",
-      },
-    });
+    await writeProfile(harness.cwd, { version: 2, default: specified({ thinkingLevel: "high" }) });
     appendConversation(harness, [
       { user: "EARLY_COMPACT_ONLY_THINKING_TASK_".repeat(3), assistant: "EARLY_COMPACT_ONLY_FACT_".repeat(3) },
       { user: "RETAINED_TAIL_USER_FACT_".repeat(3), assistant: "RETAINED_TAIL_ASSISTANT_FACT_".repeat(3) },
@@ -221,7 +220,7 @@ test("actual AgentSession ignores a lone project compact file and an untrusted p
       createExtensions: (paths) => [compactorExtension(paths)],
     });
     try {
-      await writeProfile(harness.cwd, { default: { model: `${OFFLINE_SUMMARIZER_PROVIDER_ID}/${OFFLINE_SUMMARIZER_MODEL_ID}` } }, false);
+      await writeProfile(harness.cwd, { version: 2, default: specified() }, false);
       appendConversation(harness, [
         { user: "LONE_FILE_PROJECT_PROFILE_MUST_BE_IGNORED_".repeat(3), assistant: "old answer" },
         { user: "retained recent input", assistant: "retained recent tail" },
@@ -245,7 +244,7 @@ test("actual AgentSession ignores a lone project compact file and an untrusted p
       createExtensions: (paths) => [compactorExtension(paths)],
     });
     try {
-      await writeProfile(harness.cwd, { default: { model: `${OFFLINE_SUMMARIZER_PROVIDER_ID}/${OFFLINE_SUMMARIZER_MODEL_ID}` } }, true);
+      await writeProfile(harness.cwd, { version: 2, default: specified() }, true);
       appendConversation(harness, [
         { user: "UNTRUSTED_PROJECT_PROFILE_MUST_BE_IGNORED_".repeat(3), assistant: "old answer" },
         { user: "retained recent input", assistant: "retained recent tail" },
@@ -270,10 +269,7 @@ test("a persisted session profile restores into a fresh AgentSession and its res
   });
   let restored: Awaited<ReturnType<typeof createOfflineCompactionHarness>> | undefined;
   try {
-    await writeProfile(original.cwd, {
-      default: { mode: "native" },
-      profiles: { fast: { model: `${OFFLINE_SUMMARIZER_PROVIDER_ID}/${OFFLINE_SUMMARIZER_MODEL_ID}` } },
-    });
+    await writeProfile(original.cwd, { version: 2, default: { summarizer: { mode: "native" } }, profiles: { fast: specified() } });
     const command = original.session.extensionRunner.getCommand("compact-profile");
     assert.ok(command);
     await command.handler("fast", original.session.extensionRunner.createCommandContext());
@@ -285,10 +281,7 @@ test("a persisted session profile restores into a fresh AgentSession and its res
       sessionEntries: persisted,
       createExtensions: (paths) => [compactorExtension(paths)],
     });
-    await writeProfile(restored.cwd, {
-      default: { mode: "native" },
-      profiles: { fast: { model: `${OFFLINE_SUMMARIZER_PROVIDER_ID}/${OFFLINE_SUMMARIZER_MODEL_ID}` } },
-    });
+    await writeProfile(restored.cwd, { version: 2, default: { summarizer: { mode: "native" } }, profiles: { fast: specified() } });
     appendConversation(restored, [
       { user: "RESTORED_SESSION_OVERRIDE_MUST_SELECT_FAST_".repeat(3), assistant: "restored compact facts" },
       { user: "retained restored tail", assistant: "retained restored response" },

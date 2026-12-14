@@ -1,24 +1,50 @@
 import { access, chmod, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { constants } from "node:fs";
 import { join } from "node:path";
-import { isObject, parseConfigFile } from "../core/config.ts";
-import type { IdleCompactConfig, LoadedProfileConfig, ProfileConfigFile } from "../core/config.ts";
+import { checkConfig, parseConfig } from "../core/config-parse.ts";
+import type { ConfigIssue, ConfigParseResult } from "../core/config-parse.ts";
+import { EMPTY_CONFIG } from "../core/config-resolve.ts";
+import type { LoadedConfig } from "../core/config-resolve.ts";
+import { CONFIG_VERSION } from "../core/config-schema.ts";
+import type { ConfigFile, ConfigLayer, ProjectConfigFile } from "../core/config-schema.ts";
 
 export const CONFIG_FILE_NAME = "pi-controlled-compactor.json";
 
-async function readConfig(path: string): Promise<ProfileConfigFile> {
+const MAX_SHOWN_ISSUES = 5;
+
+type IdleSettings = NonNullable<ConfigLayer["idle"]>;
+
+const hasErrorCode = (error: unknown, code: string): boolean =>
+  typeof error === "object" && error !== null && "code" in error && error.code === code;
+
+function refusal(issues: readonly ConfigIssue[]): Error {
+  const shown = issues.slice(0, MAX_SHOWN_ISSUES).map((issue) => issue.message).join("; ");
+  const hidden = issues.length - MAX_SHOWN_ISSUES;
+  return new Error(hidden > 0 ? `${shown} (and ${hidden} more)` : shown);
+}
+
+function accepted<File>(result: ConfigParseResult<File>): File {
+  if (!result.ok) throw refusal(result.errors);
+  return result.value;
+}
+
+async function readText(path: string): Promise<string | undefined> {
   try {
-    return parseConfigFile(await readFile(path, "utf8"), path);
+    return await readFile(path, "utf8");
   } catch (error) {
-    if (isObject(error) && error.code === "ENOENT") return {};
+    if (hasErrorCode(error, "ENOENT")) return undefined;
     throw error;
   }
 }
 
-function serializeValidatedConfig(raw: Record<string, unknown>, path: string): string {
-  const text = `${JSON.stringify(raw, null, 2)}\n`;
-  parseConfigFile(text, path);
-  return text;
+async function readUserConfig(path: string): Promise<ConfigFile> {
+  const text = await readText(path);
+  return text === undefined ? EMPTY_CONFIG : accepted(parseConfig(text, path, "user"));
+}
+
+async function readProjectConfig(path: string): Promise<ProjectConfigFile> {
+  const text = await readText(path);
+  return text === undefined ? EMPTY_CONFIG : accepted(parseConfig(text, path, "project"));
 }
 
 async function writeFileAtomically(path: string, text: string, mode: number): Promise<void> {
@@ -30,25 +56,15 @@ async function writeFileAtomically(path: string, text: string, mode: number): Pr
 
 export async function updateUserIdleDefault(
   agentDir: string,
-  update: (current: IdleCompactConfig | undefined) => IdleCompactConfig,
+  update: (current: IdleSettings | undefined) => IdleSettings,
 ): Promise<void> {
   const path = join(agentDir, CONFIG_FILE_NAME);
-  let raw: Record<string, unknown>;
-  let mode = 0o600;
-  try {
-    const text = await readFile(path, "utf8");
-    const parsed = parseConfigFile(text, path);
-    raw = JSON.parse(text) as Record<string, unknown>;
-    mode = (await stat(path)).mode & 0o777;
-    const next = update(parsed.default?.idleCompact);
-    raw.default = { ...(isObject(raw.default) ? raw.default : {}), idleCompact: next };
-  } catch (error) {
-    if (!(isObject(error) && error.code === "ENOENT")) throw error;
-    raw = { default: { idleCompact: update(undefined) } };
-  }
-  const text = serializeValidatedConfig(raw, path);
+  const text = await readText(path);
+  const current: ConfigFile = text === undefined ? { version: CONFIG_VERSION } : accepted(parseConfig(text, path, "user"));
+  const mode = text === undefined ? 0o600 : (await stat(path)).mode & 0o777;
+  const next = accepted(checkConfig({ ...current, default: { ...current.default, idle: update(current.default?.idle) } }, path, "user"));
   await mkdir(agentDir, { recursive: true });
-  await writeFileAtomically(path, text, mode);
+  await writeFileAtomically(path, `${JSON.stringify(next, null, 2)}\n`, mode);
 }
 
 async function hasPiTrustCompanion(cwd: string): Promise<boolean> {
@@ -56,16 +72,16 @@ async function hasPiTrustCompanion(cwd: string): Promise<boolean> {
     await access(join(cwd, ".pi", "settings.json"), constants.F_OK);
     return true;
   } catch (error) {
-    if (isObject(error) && error.code === "ENOENT") return false;
+    if (hasErrorCode(error, "ENOENT")) return false;
     throw error;
   }
 }
 
-export async function loadProfileConfig(agentDir: string, cwd: string, projectTrusted: boolean): Promise<LoadedProfileConfig> {
+export async function loadConfig(agentDir: string, cwd: string, projectTrusted: boolean): Promise<LoadedConfig> {
   const [user, project] = await Promise.all([
-    readConfig(join(agentDir, CONFIG_FILE_NAME)),
-    (async (): Promise<ProfileConfigFile> => (
-      projectTrusted && await hasPiTrustCompanion(cwd) ? readConfig(join(cwd, ".pi", CONFIG_FILE_NAME)) : {}
+    readUserConfig(join(agentDir, CONFIG_FILE_NAME)),
+    (async (): Promise<ProjectConfigFile> => (
+      projectTrusted && await hasPiTrustCompanion(cwd) ? readProjectConfig(join(cwd, ".pi", CONFIG_FILE_NAME)) : EMPTY_CONFIG
     ))(),
   ]);
   return { user, project };

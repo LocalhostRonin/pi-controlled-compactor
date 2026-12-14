@@ -56,7 +56,7 @@ const CAP_PROBE_VALUE: readonly number[] = Array.from({ length: 64 }, () => 0);
 
 const typeboxErrorCap = (): number => Value.Errors(CAP_PROBE_SCHEMA, CAP_PROBE_VALUE).length;
 
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+export const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
 const withPath = (source: string, path: readonly string[]): string => [source, ...path].join(".");
 

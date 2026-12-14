@@ -36,6 +36,7 @@ export function sessionPortOf(context: ExtensionContext): SessionPort {
     model: () => context.model,
     findModel: (provider, modelId) => context.modelRegistry.find(provider, modelId),
     cwd: () => context.cwd,
+    sessionId: () => context.sessionManager.getSessionId(),
     isProjectTrusted: () => context.isProjectTrusted(),
     customEntries: () => context.sessionManager.getBranch().filter((entry) => entry.type === "custom"),
     summarizer: summarizerPortOf(context),

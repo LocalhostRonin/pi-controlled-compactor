@@ -1,9 +1,19 @@
-import type { CompactProfile } from "./config.ts";
+import type { Summarizer } from "./config-schema.ts";
 
-export type PromptProfile = CompactProfile & { prompt: string };
+export type ConfiguredSummarizer = Extract<Summarizer, { mode: "same-model" | "specified" }>;
 
-export function hasPrompt(profile: CompactProfile): profile is PromptProfile {
-  return Boolean(profile.prompt);
+export type PromptSummarizer = ConfiguredSummarizer & { prompt: string };
+
+export function hasPrompt(summarizer: ConfiguredSummarizer): summarizer is PromptSummarizer {
+  return Boolean(summarizer.prompt);
+}
+
+export function interceptsCompaction(summarizer: Summarizer): summarizer is ConfiguredSummarizer {
+  return summarizer.mode === "specified" || (summarizer.mode === "same-model" && hasPrompt(summarizer));
+}
+
+export function summarizerModel(summarizer: ConfiguredSummarizer): string | undefined {
+  return summarizer.mode === "specified" ? summarizer.models[0] : undefined;
 }
 
 export class CompactInputBudgetError extends Error {

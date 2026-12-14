@@ -51,7 +51,7 @@ try {
   const app = join(work, "app");
   mkdirSync(app);
   writeFileSync(join(app, "package.json"), JSON.stringify({ name: "smoke", private: true, type: "module" }));
-  const host = ["@earendil-works/pi-ai", "@earendil-works/pi-coding-agent"]
+  const host = ["@earendil-works/pi-ai", "@earendil-works/pi-coding-agent", "typebox"]
     .map((name) => `${name}@${pkg.devDependencies[name]}`);
   execFileSync("npm", ["install", "--no-audit", "--no-fund", "--ignore-scripts", tgz, ...host], { cwd: app, stdio: "inherit", env: childEnv });
 
@@ -86,7 +86,7 @@ try {
       hasUI: false,
       model: { provider: "smoke", id: "chat" },
       isProjectTrusted: () => false,
-      sessionManager: { getBranch: () => [] },
+      sessionManager: { getBranch: () => [], getSessionId: () => "smoke-session" },
       modelRegistry: { find: untouched, streamSimple: untouched, complete: untouched },
       ui: { setStatus: untouched, notify: untouched },
     },

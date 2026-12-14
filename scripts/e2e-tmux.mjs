@@ -162,7 +162,7 @@ const scenarios = {
   },
 
   async "model-only-alternate-summarizer"(pi) {
-    pi.writeConfig({ default: { model: "e2e-summary/summary" } });
+    pi.writeConfig({ version: 2, default: { summarizer: { mode: "specified", models: ["e2e-summary/summary"] } } });
     await pi.start();
     await seed(pi);
     const before = pi.compactions().length;
@@ -182,7 +182,7 @@ const scenarios = {
   },
 
   async "configured-failure-fails-closed"(pi) {
-    pi.writeConfig({ default: { model: "e2e-summary/broken" } });
+    pi.writeConfig({ version: 2, default: { summarizer: { mode: "specified", models: ["e2e-summary/broken"] } } });
     await pi.start();
     await seed(pi);
     await pi.type("/compact");
@@ -209,7 +209,7 @@ const scenarios = {
   },
 
   async "threshold-auto-compaction"(pi) {
-    pi.writeConfig({ default: { model: "e2e-summary/summary" } });
+    pi.writeConfig({ version: 2, default: { summarizer: { mode: "specified", models: ["e2e-summary/summary"] } } });
     await pi.start();
     let compaction;
     for (let turn = 1; turn <= 6 && !compaction; turn++) {
@@ -224,13 +224,16 @@ const scenarios = {
 
   async "idle-cold-cache-compaction"(pi) {
     // Off in the file; the command turns it on globally. The tiny e2e context needs a low floor.
-    pi.writeConfig({ default: { model: "e2e-summary/summary", idleCompact: { enabled: false, minContextTokens: 1 } } });
+    pi.writeConfig({
+      version: 2,
+      default: { summarizer: { mode: "specified", models: ["e2e-summary/summary"] }, idle: { enabled: false, minContextTokens: 1 } },
+    });
     await pi.start();
     await pi.type("/compact-idle on 1");
     await pi.waitForPane((pane) => pane.includes("Idle compaction for all chats: on, after 1 min idle"), "the /compact-idle notice");
     const written = JSON.parse(readFileSync(join(pi.agentDir, "pi-controlled-compactor.json"), "utf8"));
-    assert(written.default.model === "e2e-summary/summary", "the command keeps the other global settings");
-    assert(written.default.idleCompact.enabled === true && written.default.idleCompact.afterIdleMinutes === 1, "the command writes the global idle setting");
+    assert(written.version === 2 && written.default.summarizer.models[0] === "e2e-summary/summary", "the command keeps the other global settings");
+    assert(written.default.idle.enabled === true && written.default.idle.afterIdleMinutes === 1, "the command writes the global idle setting");
     await seed(pi);
     assert(pi.compactions().length === 0, "nothing compacts while the cache is warm");
     const compaction = await pi.waitFor(() => pi.compactions()[0], "the idle compaction", 90_000);
@@ -244,7 +247,7 @@ const scenarios = {
   },
 
   async "session-profile-survives-restart"(pi) {
-    pi.writeConfig({ profiles: { alt: { model: "e2e-summary/summary" } } });
+    pi.writeConfig({ version: 2, profiles: { alt: { summarizer: { mode: "specified", models: ["e2e-summary/summary"] } } } });
     await pi.start();
     await seed(pi);
     await pi.type("/compact-profile alt");

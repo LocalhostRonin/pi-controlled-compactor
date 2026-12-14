@@ -6,7 +6,7 @@ import type {
   ModelRegistry,
   SessionBeforeCompactEvent,
 } from "@earendil-works/pi-coding-agent";
-import type { CompactProfile, CompactThinkingLevel } from "../core/config.ts";
+import type { ThinkingLevel as ConfigThinkingLevel } from "../core/config-schema.ts";
 import {
   appendFileTags,
   CompactInputBudgetError,
@@ -18,12 +18,13 @@ import {
   SPLIT_TURN_MARKER,
   SUMMARY_SYSTEM_PROMPT,
 } from "../core/summary.ts";
-import type { PromptProfile } from "../core/summary.ts";
+import type { ConfiguredSummarizer, PromptSummarizer } from "../core/summary.ts";
+import { readContextWindow } from "./model-window.ts";
 
 type CompactResponse = Awaited<ReturnType<ModelRegistry["complete"]>>;
 
 export interface SummarizerPort {
-  thinkingLevel(): CompactThinkingLevel | undefined;
+  thinkingLevel(): ConfigThinkingLevel | undefined;
   complete: ModelRegistry["complete"];
   streamSimple: ModelRegistry["streamSimple"];
 }
@@ -32,19 +33,19 @@ export interface CustomSummaryRequest {
   event: SessionBeforeCompactEvent;
   session: SummarizerPort;
   model: Model<Api>;
-  profile: CompactProfile;
+  summarizer: ConfiguredSummarizer;
 }
 
 export interface PromptSummaryRequest extends CustomSummaryRequest {
-  profile: PromptProfile;
+  summarizer: PromptSummarizer;
 }
 
 export interface CompactSummaryAdapter {
   summarize(request: PromptSummaryRequest): Promise<CompactionResult>;
 }
 
-function compactReasoningLevel(profile: CompactProfile, session: SummarizerPort): ThinkingLevel | undefined {
-  const level = profile.thinkingLevel ?? session.thinkingLevel();
+function compactReasoningLevel(summarizer: ConfiguredSummarizer, session: SummarizerPort): ThinkingLevel | undefined {
+  const level = summarizer.thinkingLevel ?? session.thinkingLevel();
   return level !== undefined && level !== "off" ? level : undefined;
 }
 
@@ -113,16 +114,15 @@ function piWritesSplitTurnSection(preparation: SessionBeforeCompactEvent["prepar
 function assertNativeModelBudget(request: CustomSummaryRequest): void {
   const { event, model } = request;
   const preparation = event.preparation;
-  if (!Number.isFinite(model.contextWindow) || model.contextWindow < 1) {
-    throw new CompactInputBudgetError("Pi-prompt summarizer has an invalid context window");
-  }
+  const reading = readContextWindow(model);
+  if (reading.kind === "unknown") throw new CompactInputBudgetError("Pi-prompt summarizer has an invalid context window");
   const maxTokens = (fraction: number) => Math.min(
     Math.floor(fraction * preparation.settings.reserveTokens),
     model.maxTokens > 0 ? model.maxTokens : Number.POSITIVE_INFINITY,
   );
   const check = (label: string, messages: typeof preparation.messagesToSummarize, outputTokens: number, extraChars: number) => {
     const inputChars = serializeConversation(convertToLlm(messages)).length + extraChars;
-    const inputBudget = Math.floor((model.contextWindow - outputTokens) * 3 - 4096);
+    const inputBudget = Math.floor((reading.window - outputTokens) * 3 - 4096);
     if (inputChars > inputBudget) {
       throw new CompactInputBudgetError(
         `Pi-prompt ${label} estimate is ${inputChars} characters; model input budget is ${Math.max(0, inputBudget)}. Chunking is unavailable.`,
@@ -160,7 +160,7 @@ function labelSplitTurnSegments(summary: string, preparation: SessionBeforeCompa
 }
 
 export async function summarizeWithPiPrompt(request: CustomSummaryRequest): Promise<CompactionResult> {
-  const { event, session, model, profile } = request;
+  const { event, session, model, summarizer } = request;
   const stream: Parameters<typeof compact>[7] = (streamModel, providerContext, options) => {
     const resultStream = session.streamSimple(streamModel, providerContext, options);
     const originalResult = resultStream.result.bind(resultStream);
@@ -180,7 +180,7 @@ export async function summarizeWithPiPrompt(request: CustomSummaryRequest): Prom
     undefined,
     event.customInstructions,
     event.signal,
-    compactReasoningLevel(profile, session),
+    compactReasoningLevel(summarizer, session),
     stream,
     undefined,
     undefined,
@@ -201,11 +201,11 @@ export async function summarizeWithPiPrompt(request: CustomSummaryRequest): Prom
 
 export const promptSummaryAdapter: CompactSummaryAdapter = {
   async summarize(request) {
-    const { event, session, model, profile } = request;
+    const { event, session, model, summarizer } = request;
     const prep = event.preparation;
     const conversation = serializeConversation(convertToLlm(prep.messagesToSummarize));
     const turnPrefix = serializeConversation(convertToLlm(prep.turnPrefixMessages));
-    const prompt = renderPrompt(profile.prompt, {
+    const prompt = renderPrompt(summarizer.prompt, {
       conversation,
       previousSummary: prep.previousSummary ?? "",
       turnPrefix,
@@ -220,14 +220,13 @@ export const promptSummaryAdapter: CompactSummaryAdapter = {
       model.maxTokens > 0 ? model.maxTokens : Number.POSITIVE_INFINITY,
     );
     if (maxTokens <= 0) throw new Error("Compact replacement prompt has no output-token budget");
-    if (!Number.isFinite(model.contextWindow) || model.contextWindow < 1) {
-      throw new Error("Compact replacement prompt model has an invalid context window");
-    }
-    const maxInputChars = Math.max(0, (model.contextWindow - maxTokens) * 3 - SUMMARY_SYSTEM_PROMPT.length);
+    const reading = readContextWindow(model);
+    if (reading.kind === "unknown") throw new Error("Compact replacement prompt model has an invalid context window");
+    const maxInputChars = Math.max(0, (reading.window - maxTokens) * 3 - SUMMARY_SYSTEM_PROMPT.length);
     if (prompt.length > maxInputChars) {
       throw new CompactInputBudgetError(`Compact replacement request is ${prompt.length} characters; model input budget is ${maxInputChars}`);
     }
-    const reasoningLevel = compactReasoningLevel(profile, session);
+    const reasoningLevel = compactReasoningLevel(summarizer, session);
 
     const response = await session.complete(
       model,

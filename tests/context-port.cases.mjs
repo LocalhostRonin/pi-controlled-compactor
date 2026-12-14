@@ -17,7 +17,7 @@ import { compactEvent, fakePi, preparation } from "./compaction-fakes.ts";
 const IDLE_MINUTES = 1;
 const EVERY_HANDLER = ["session_before_compact", "session_compact", "session_compact_failed", "session_shutdown", "agent_end", "agent_start", "input", "model_select"];
 
-const SESSION_MEMBERS = ["customEntries", "cwd", "findModel", "getContextUsage", "hasPendingMessages", "hasUI", "isIdle", "isProjectTrusted", "mode", "model", "notify", "setStatus", "summarizer"];
+const SESSION_MEMBERS = ["customEntries", "cwd", "findModel", "getContextUsage", "hasPendingMessages", "hasUI", "isIdle", "isProjectTrusted", "mode", "model", "notify", "sessionId", "setStatus", "summarizer"];
 const SUMMARIZER_MEMBERS = ["complete", "streamSimple", "thinkingLevel"];
 
 const CHAT_MODEL = { provider: "chat", id: "chat-model", contextWindow: 32768, maxTokens: 4096, reasoning: false };
@@ -41,7 +41,7 @@ function fakeContext() {
       complete: async () => ({}),
       streamSimple: () => ({}),
     },
-    sessionManager: { getBranch: () => [{ type: "custom", customType: "other" }, { type: "message" }] },
+    sessionManager: { getBranch: () => [{ type: "custom", customType: "other" }, { type: "message" }], getSessionId: () => "session-1" },
     isIdle: () => true,
     hasPendingMessages: () => false,
     getContextUsage: () => ({ tokens: 300_000, contextWindow: 872_000, percent: null }),
@@ -159,7 +159,7 @@ test("no handler or command but the idle timer reaches the context's compact", a
   const agentDir = await emptyAgentDir();
   t.after(() => rm(agentDir, { recursive: true, force: true }));
   const { context, compact } = fakeContext();
-  context.sessionManager = { getBranch: () => [] };
+  context.sessionManager = { getBranch: () => [], getSessionId: () => "session-1" };
   const pi = fakePi();
   registerControlledCompactor(pi.api, undefined, { agentDir });
   assert.deepEqual([...pi.handlers.keys()], EVERY_HANDLER);

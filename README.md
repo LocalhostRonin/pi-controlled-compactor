@@ -32,7 +32,7 @@ idle compaction, is off until you turn it on.
    or idle compaction calls Pi's compact after the cache went cold (opt-in)
             │
             ▼
- session_before_compact ──► resolve profile ──► none / native ──► return nothing: Pi compacts natively
+ session_before_compact ──► resolve summarizer ──► none / native ──► return nothing: Pi compacts natively
                                    │
                                    ├── model only ────────► Pi's own compact() with another model
                                    └── prompt ────────────► one request with your prompt
@@ -69,8 +69,11 @@ Chat with an expensive model and compact with a fast, cheap one. For example, wh
 
 ```json
 {
+  "version": 2,
   "models": {
-    "openai-codex/gpt-6-astra": { "model": "google/gemini-3.8-flash", "thinkingLevel": "high" }
+    "openai-codex/gpt-6-astra": {
+      "summarizer": { "mode": "specified", "models": ["google/gemini-3.8-flash"], "thinkingLevel": "high" }
+    }
   }
 }
 ```
@@ -109,51 +112,75 @@ Pi settings file that trust covers.
 
 ```json
 {
-  "default": { "model": "google/gemini-3.8-flash" },
+  "version": 2,
+  "default": {
+    "summarizer": { "mode": "specified", "models": ["google/gemini-3.8-flash"] }
+  },
   "models": {
     "openai-codex/gpt-6-astra": {
-      "model": "google/gemini-3.8-flash",
-      "thinkingLevel": "high",
-      "idleCompact": { "afterIdleMinutes": 60 }
+      "summarizer": { "mode": "specified", "models": ["google/gemini-3.8-flash"], "thinkingLevel": "high" },
+      "idle": { "afterIdleMinutes": 60 }
     }
   },
   "profiles": {
     "focused": {
-      "model": "google/gemini-3.8-flash",
-      "prompt": "Summarize this coding session.\n{{conversation}}\nPrior summary: {{previousSummary}}\nFocus: {{customInstructions}}"
+      "summarizer": {
+        "mode": "specified",
+        "models": ["google/gemini-3.8-flash"],
+        "prompt": "Summarize this coding session.\n{{conversation}}\nPrior summary: {{previousSummary}}\nFocus: {{customInstructions}}"
+      }
     }
   }
 }
 ```
 
+- `version`: always `2`. A file without it was written for an earlier release and is refused (see [Failures](#failures)).
 - `default`: applies to every chat model.
+- `providers`: applies when the current chat model's provider is exactly that name, for example `openai-codex`.
 - `models`: applies when the **current chat model** is exactly that `provider/modelId`.
 - `profiles`: named profiles you select per session with `/compact-profile <name>`.
 
-Each profile can set:
+Every one of these entries is a **layer**. A layer can set:
 
 | Field | Meaning |
 |---|---|
-| `model` | `provider/modelId` of the summarizer. Default: the current chat model. |
+| `summarizer` | Who writes the summary: an object with a `mode` and the fields below. Default: `native`. |
+| `idle` | Compact an idle session once the chat provider's prompt cache has gone cold (see [Idle compaction](#idle-compaction)). |
+
+A `summarizer` has a `mode` and, depending on it, more fields:
+
+| Field | Meaning |
+|---|---|
+| `mode` | `native`: Pi compacts, as it does with no configuration. `same-model`: the current chat model writes the summary. `specified`: the model named in `models` writes it. |
+| `models` | `specified` only, required: `provider/modelId` strings. The first one is used. |
 | `prompt` | Replace Pi's compaction prompt (see [Replacement prompt](#replacement-prompt)). |
 | `thinkingLevel` | Summarizer reasoning level: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. Compaction only. |
 | `failurePolicy` | `fail` (default) or `native`. See [Failures](#failures). |
-| `mode` | `native`: hand compaction back to Pi and ignore lower-priority profiles. |
-| `idleCompact` | Compact an idle session once the chat provider's prompt cache has gone cold (see [Idle compaction](#idle-compaction)). `false` turns off an inherited setting. |
 
-A profile with no `model` or `prompt` does not intercept compaction. A `thinkingLevel` on its own
-therefore stays native, because it only adjusts a configured summarizer.
+A `same-model` summarizer with no `prompt` does not intercept compaction: Pi compacts as usual, so a
+`thinkingLevel` or `failurePolicy` on its own changes nothing. It only adjusts a summarizer that runs.
+
+The file also accepts `limits`, `due`, `compactNow`, `memoryDir` and `sessions`. This release checks them and does
+not act on them yet. Any other key is refused.
 
 ### Precedence
 
-Settings resolve **per field**, highest priority first:
+Layers are looked up in this order, highest priority first:
 
-1. the named profile selected in this session;
-2. project `models` entry for the current chat model;
-3. user `models` entry for the current chat model;
-4. project `default`;
-5. user `default`;
-6. Pi's native behavior.
+1. the named profile selected in this session (the project's over the user's);
+2. the session's own overrides (`sessions`, user file only);
+3. project `models` entry for the current chat model;
+4. user `models` entry for the current chat model;
+5. project `providers` entry for the current provider;
+6. user `providers` entry for the current provider;
+7. project `default`;
+8. user `default`;
+9. Pi's native behavior.
+
+The `summarizer` comes **whole** from the highest layer that sets one. Its fields are never mixed with a lower
+layer's: a `thinkingLevel` or `prompt` in a lower layer is not inherited by a higher layer's summarizer, and a
+`native` summarizer in a higher layer ends the search. `idle` settings merge **per field**: each of `enabled`,
+`afterIdleMinutes` and `minContextTokens` comes from the highest layer that sets it.
 
 ### Per-session selection
 
@@ -171,7 +198,7 @@ broken, so you always have a way back to Pi's own compaction.
 
 ### Model only
 
-With just `model` (and optionally `thinkingLevel`), the extension calls Pi's exported `compact()` helper with that
+With a `specified` summarizer and no `prompt` (and optionally a `thinkingLevel`), the extension calls Pi's exported `compact()` helper with that
 model. Pi's prompt, split-turn handling, file tracking and result format stay exactly as they are.
 
 When Pi splits a turn, it summarizes the history and the beginning of the split turn separately and joins the two
@@ -182,7 +209,8 @@ appears more than once, the summary passes through unchanged.
 
 ### Replacement prompt
 
-`prompt` replaces Pi's compaction prompt with one request to the summarizer. Placeholders:
+`prompt` replaces Pi's compaction prompt with one request to the summarizer. A `same-model` summarizer with a
+`prompt` sends it to the current chat model; a `specified` one sends it to the named model. Placeholders:
 
 | Placeholder | Value |
 |---|---|
@@ -198,7 +226,7 @@ included. Unknown placeholders are rejected when the configuration is loaded. Re
 ## Idle compaction
 
 Off unless configured. Provider prompt caches expire after a period without requests. After that, the next turn
-resends the whole context at the uncached price. With `idleCompact`, the extension compacts the session while it
+resends the whole context at the uncached price. With `idle`, the extension compacts the session while it
 sits idle after the cache has gone cold, so your next message resends a short summary instead.
 
 For example, a `gpt-6-astra` session at 600k tokens costs about $12 to resend uncached (input above 272k tokens is
@@ -211,49 +239,50 @@ The quickest way to turn it on for all chats is a command:
 
 | Command | Effect |
 |---|---|
-| `/compact-idle on [minutes]` | Turns it on in `~/.pi/agent/pi-controlled-compactor.json` (`default.idleCompact`), optionally with a new wait. |
+| `/compact-idle on [minutes]` | Turns it on in `~/.pi/agent/pi-controlled-compactor.json` (`default.idle`), optionally with a new wait. |
 | `/compact-idle off` | Turns it off there. Your minutes and token floor stay in the file for the next `on`. |
 | `/compact-idle` or `/compact-idle status` | Shows the global setting and what applies to this session, naming any model or session setting that overrides it. |
 
-The command edits only `default.idleCompact`, keeps the rest of the file and its permissions, and refuses to touch
+The command edits only `default.idle`, keeps the rest of the file and its permissions, and refuses to touch
 a file that does not parse. It takes effect from the end of the next turn. Model and session settings still win
 over the global one.
 
-`idleCompact` is a profile field like the others, so it works for all chats (`default`), per chat model (`models`)
+`idle` is a layer field like the others, so it works for all chats (`default`), per chat model (`models`)
 and per session (a named profile selected with `/compact-profile`):
 
 ```json
 {
-  "default": { "idleCompact": { "afterIdleMinutes": 60 } },
+  "version": 2,
+  "default": { "idle": { "afterIdleMinutes": 60 } },
   "models": {
     "openai-codex/gpt-6-astra": {
-      "model": "google/gemini-3.8-flash",
-      "idleCompact": { "minContextTokens": 200000 }
+      "summarizer": { "mode": "specified", "models": ["google/gemini-3.8-flash"] },
+      "idle": { "minContextTokens": 200000 }
     },
-    "zai/glm-5.3": { "idleCompact": false }
+    "zai/glm-5.3": { "idle": { "enabled": false } }
   },
   "profiles": {
-    "no-idle": { "idleCompact": false },
-    "idle-fast": { "idleCompact": { "afterIdleMinutes": 10 } }
+    "no-idle": { "idle": { "enabled": false } },
+    "idle-fast": { "idle": { "afterIdleMinutes": 10 } }
   }
 }
 ```
 
 | Field | Meaning |
 |---|---|
-| `enabled` | `true` or `false`. Defaults to `true` once any layer sets `idleCompact`. `"idleCompact": false` means `{ "enabled": false }`. |
+| `enabled` | `true` or `false`. Defaults to `true` once any layer sets `idle`. |
 | `afterIdleMinutes` | 1 to 1440, default 60. How long after a run ends to wait. Set it to your provider's cache retention: the extension cannot see when a cache actually expires. |
 | `minContextTokens` | Default 50000. Smaller contexts are left alone; resending them costs less than a summary. |
 
 Fields merge one at a time with the usual [precedence](#precedence): session profile, project model, user model,
 project default, user default. In the example, astra waits 60 minutes (from `default`) and needs 200000 tokens
 (from its model entry). `/compact-profile no-idle` turns it off for the current session only, and
-`/compact-profile reset` restores the inherited setting. `native` means Pi's own behavior, which has no idle
-compaction: `/compact-profile native` turns it off for the session, and a `mode: "native"` layer stops lower layers
-from enabling it unless that layer or a higher one sets `idleCompact` itself.
+`/compact-profile reset` restores the inherited setting. `/compact-profile native` also turns it off for the
+session, because Pi's own behavior has no idle compaction. A `summarizer` of mode `native` in a layer says nothing
+about idle compaction: only the `idle` fields of the layers decide.
 
-`idleCompact` is a trigger, not a summarizer choice. A profile with only `idleCompact` compacts with Pi's native
-summarizer; add `model` or `prompt` to use a configured one, exactly as for `/compact`.
+`idle` is a trigger, not a summarizer choice. A layer with only `idle` compacts with Pi's native summarizer; add a
+`specified` summarizer or a `prompt` to use a configured one, exactly as for `/compact`.
 
 The timer starts when a run ends. Any new prompt, input, model switch, compaction or shutdown cancels it. When it
 fires, the extension compacts only if Pi is idle, has no queued messages and reports at least `minContextTokens`
@@ -271,7 +300,9 @@ is aborted or tries to call a tool. A partial summary is never stored.
 - **`failurePolicy: "native"`.** Pi runs its native compaction instead, and a warning says so. A real cancellation
   (Escape) never falls back.
 - **Invalid configuration** cancels compaction with a notice that names the file and, where possible, the line and
-  column or the field, never its contents. Fix the file or run `/compact-profile native`.
+  column or the field, never its contents. A file with many errors shows the first five and how many more there are.
+  A file without `"version": 2` was written for an earlier release: it is refused, nothing is migrated, and the notice
+  says to add `"version": 2` and write the settings as shown here. Fix the file or run `/compact-profile native`.
 
 The model-only and replacement-prompt strategies are not split into parts. If the history does not fit the
 summarizer's context window, they fail before any request. Pick a summarizer with

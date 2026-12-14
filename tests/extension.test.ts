@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { SessionManager, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerControlledCompactor } from "../src/index.ts";
-import { SESSION_PROFILE_ENTRY } from "../src/core/config.ts";
+import { SESSION_PROFILE_ENTRY } from "../src/core/session-profile.ts";
 import { abortedSignal, assistantResponse, compactEvent, fakeModel, preparation, usage } from "./compaction-fakes.ts";
 
 type ExtensionMode = ExtensionContext["mode"];
@@ -101,6 +101,9 @@ async function fixture(options: { projectTrusted?: boolean; mode?: ExtensionMode
   };
 }
 
+const specified = (model: string, rest: object = {}) => ({ summarizer: { mode: "specified", models: [model], ...rest } });
+const sameModel = (rest: object) => ({ summarizer: { mode: "same-model", ...rest } });
+
 async function writeUserConfig(agentDir: string, config: unknown): Promise<void> {
   await mkdir(agentDir, { recursive: true });
   await writeFile(join(agentDir, "pi-controlled-compactor.json"), JSON.stringify(config), "utf8");
@@ -126,7 +129,7 @@ describe("compact-only extension", () => {
 
   it("ignores a lone custom project config even when Pi's trust boolean is true", async () => {
     const fx = await fixture({ projectTrusted: true });
-    await writeProjectConfig(fx.cwd, { default: { model: "other/summarizer" } }, false);
+    await writeProjectConfig(fx.cwd, { version: 2, default: specified("other/summarizer") }, false);
 
     await expect(fx.beforeCompact(compactEvent(), fx.context)).resolves.toBeUndefined();
     expect(fx.modelRegistry.find).not.toHaveBeenCalled();
@@ -135,7 +138,7 @@ describe("compact-only extension", () => {
 
   it("ignores an untrusted project-local alternate-provider profile and yields to Pi native compaction", async () => {
     const fx = await fixture({ projectTrusted: false });
-    await writeProjectConfig(fx.cwd, { default: { model: "other/summarizer" } });
+    await writeProjectConfig(fx.cwd, { version: 2, default: specified("other/summarizer") });
 
     await expect(fx.beforeCompact(compactEvent(), fx.context)).resolves.toBeUndefined();
     await writeFile(join(fx.cwd, ".pi", "pi-controlled-compactor.json"), "{invalid", "utf8");
@@ -147,8 +150,8 @@ describe("compact-only extension", () => {
 
   it("keeps user configuration active while ignoring a project's untrusted native override", async () => {
     const fx = await fixture({ projectTrusted: false });
-    await writeProjectConfig(fx.cwd, { default: { mode: "native" } });
-    await writeUserConfig(fx.agentDir, { default: { model: "other/summarizer" } });
+    await writeProjectConfig(fx.cwd, { version: 2, default: { summarizer: { mode: "native" } } });
+    await writeUserConfig(fx.agentDir, { version: 2, default: specified("other/summarizer") });
     fx.streams.push(assistantResponse("user-configured compact summary"));
 
     const result = await fx.beforeCompact(compactEvent(), fx.context) as { compaction: { summary: string } };
@@ -158,11 +161,11 @@ describe("compact-only extension", () => {
 
   it("honors an explicit native profile and a branch-local native override", async () => {
     const fx = await fixture();
-    await writeProjectConfig(fx.cwd, { default: { model: "other/summarizer", mode: "native" } });
+    await writeProjectConfig(fx.cwd, { version: 2, default: { summarizer: { mode: "native" } } });
     await expect(fx.beforeCompact(compactEvent(), fx.context)).resolves.toBeUndefined();
     expect(fx.modelRegistry.streamSimple).not.toHaveBeenCalled();
 
-    await writeProjectConfig(fx.cwd, { default: { model: "other/summarizer" } });
+    await writeProjectConfig(fx.cwd, { version: 2, default: specified("other/summarizer") });
     fx.sessionEntries.push({
       type: "custom",
       customType: SESSION_PROFILE_ENTRY,
@@ -207,7 +210,7 @@ describe("compact-only extension", () => {
 
   it("keeps a fail-closed cancellation when the diagnostic channel itself throws", async () => {
     const fx = await fixture({ mode: "tui" });
-    await writeUserConfig(fx.agentDir, { default: { thinkingLevel: "ultra" } });
+    await writeUserConfig(fx.agentDir, { version: 2, default: sameModel({ thinkingLevel: "ultra" }) });
     const brokenNotifyUi = { notify: vi.fn(() => { throw new Error("notification channel down"); }), setStatus: vi.fn() };
 
     await expect(fx.beforeCompact(compactEvent(), { ...fx.context, ui: brokenNotifyUi } as unknown as ExtensionContext)).resolves.toEqual({ cancel: true });
@@ -217,7 +220,7 @@ describe("compact-only extension", () => {
 
   it("names a removed session profile and the way out instead of a generic failure", async () => {
     const fx = await fixture();
-    await writeProjectConfig(fx.cwd, { default: { model: "other/summarizer" } });
+    await writeProjectConfig(fx.cwd, { version: 2, default: specified("other/summarizer") });
     const diagnostic = vi.spyOn(console, "error").mockImplementation(() => undefined);
     fx.sessionEntries.push({ type: "custom", customType: SESSION_PROFILE_ENTRY, data: { version: 1, profile: "gone" } });
 
@@ -230,7 +233,7 @@ describe("compact-only extension", () => {
 
   it("uses a trusted project model-only profile with Pi's native helper and authenticated provider-neutral stream", async () => {
     const fx = await fixture({ projectTrusted: true });
-    await writeProjectConfig(fx.cwd, { default: { model: "other/summarizer" } });
+    await writeProjectConfig(fx.cwd, { version: 2, default: specified("other/summarizer") });
     fx.streams.push(assistantResponse("native-prompt alternate-model summary"));
     const originalChatModel = fx.context.model;
 
@@ -254,7 +257,7 @@ describe("compact-only extension", () => {
 
   it("labels native split input segments without implying quoted turn-prefix tasks are fresher facts", async () => {
     const fx = await fixture();
-    await writeProjectConfig(fx.cwd, { default: { model: "other/summarizer" } });
+    await writeProjectConfig(fx.cwd, { version: 2, default: specified("other/summarizer") });
     const history = "## Goal\nShip the extension\n\n## Progress\n- Tests passed after the status fix.";
     const turnPrefix = "## Original Request\n- [ ] Run tests (quoted from older notes).";
     fx.streams.push(assistantResponse(history), assistantResponse(turnPrefix));
@@ -294,7 +297,7 @@ describe("compact-only extension", () => {
 
   it("leaves an ambiguous split marker unchanged instead of guessing which part is recent", async () => {
     const fx = await fixture();
-    await writeProjectConfig(fx.cwd, { default: { model: "other/summarizer" } });
+    await writeProjectConfig(fx.cwd, { version: 2, default: specified("other/summarizer") });
     const marker = "\n\n---\n\n**Turn Context (split turn):**\n\n";
     fx.streams.push(assistantResponse(`History quotes the marker${marker}as a literal example`), assistantResponse("Newer turn prefix"));
     const split = compactEvent({
@@ -312,7 +315,7 @@ describe("compact-only extension", () => {
 
   it("does not label a split turn with no prefix messages, matching when Pi writes the split section", async () => {
     const fx = await fixture();
-    await writeProjectConfig(fx.cwd, { default: { model: "other/summarizer" } });
+    await writeProjectConfig(fx.cwd, { version: 2, default: specified("other/summarizer") });
     const marker = "\n\n---\n\n**Turn Context (split turn):**\n\n";
     fx.streams.push(assistantResponse(`History that quotes the marker${marker}once`));
     const split = compactEvent({ preparation: preparation({ turnPrefixMessages: [], isSplitTurn: true }) });
@@ -325,7 +328,7 @@ describe("compact-only extension", () => {
 
   it("fails clearly before streaming when the selected native-prompt model cannot fit the prepared summary", async () => {
     const fx = await fixture();
-    await writeProjectConfig(fx.cwd, { default: { model: "other/summarizer" } });
+    await writeProjectConfig(fx.cwd, { version: 2, default: specified("other/summarizer") });
     fx.alternateModel.contextWindow = 128;
     const diagnostic = vi.spyOn(console, "error").mockImplementation(() => undefined);
 
@@ -336,7 +339,7 @@ describe("compact-only extension", () => {
 
   it("rejects non-final or empty alternate-model results before Pi can persist a checkpoint", async () => {
     const fx = await fixture();
-    await writeProjectConfig(fx.cwd, { default: { model: "other/summarizer" } });
+    await writeProjectConfig(fx.cwd, { version: 2, default: specified("other/summarizer") });
     const diagnostic = vi.spyOn(console, "error").mockImplementation(() => undefined);
     fx.streams.push(assistantResponse("partial", "aborted"));
 
@@ -347,7 +350,7 @@ describe("compact-only extension", () => {
 
   it("matches compact model overrides only against the exact active chat provider/model", async () => {
     const fx = await fixture();
-    await writeProjectConfig(fx.cwd, { models: { "chat/other-model": { model: "other/summarizer" } } });
+    await writeProjectConfig(fx.cwd, { version: 2, models: { "chat/other-model": specified("other/summarizer") } });
     await expect(fx.beforeCompact(compactEvent(), fx.context)).resolves.toBeUndefined();
     expect(fx.modelRegistry.find).not.toHaveBeenCalled();
     expect(fx.modelRegistry.streamSimple).not.toHaveBeenCalled();
@@ -356,10 +359,10 @@ describe("compact-only extension", () => {
   it("uses fresh non-chat IDs for replacement-prompt requests and keeps its prompt slots separate", async () => {
     const fx = await fixture();
     await writeProjectConfig(fx.cwd, {
-      default: {
-        model: "other/summarizer",
+      version: 2,
+      default: specified("other/summarizer", {
         prompt: "conversation={{conversation}}\nprevious={{previousSummary}}\nprefix={{turnPrefix}}\nfocus={{customInstructions}}",
-      },
+      }),
     });
     fx.completions.push(assistantResponse("whole-span split-turn summary"));
     const splitEvent = compactEvent({
@@ -401,7 +404,8 @@ describe("compact-only extension", () => {
   it("cancels configured failures unless native fallback is explicit; cancellation never falls back", async () => {
     const fx = await fixture();
     await writeProjectConfig(fx.cwd, {
-      default: { prompt: "summarize {{conversation}}", failurePolicy: "native" },
+      version: 2,
+      default: sameModel({ prompt: "summarize {{conversation}}", failurePolicy: "native" }),
     });
     fx.completions.push(assistantResponse("partial output", "length"));
     await expect(fx.beforeCompact(compactEvent(), fx.context)).resolves.toBeUndefined();
@@ -413,7 +417,7 @@ describe("compact-only extension", () => {
 
   it("rejects empty, length, error, aborted, and tool-calling custom summaries", async () => {
     const fx = await fixture();
-    await writeProjectConfig(fx.cwd, { default: { prompt: "summarize {{conversation}}" } });
+    await writeProjectConfig(fx.cwd, { version: 2, default: sameModel({ prompt: "summarize {{conversation}}" }) });
     const diagnostic = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const responses = [
       assistantResponse("", "stop"),
@@ -437,7 +441,7 @@ describe("compact-only extension", () => {
 
   it("carries prior hook file metadata into visible model-only file tags", async () => {
     const fx = await fixture();
-    await writeProjectConfig(fx.cwd, { default: { model: "other/summarizer" } });
+    await writeProjectConfig(fx.cwd, { version: 2, default: specified("other/summarizer") });
     fx.streams.push(assistantResponse("summary with carried file context"));
     const eventWithPreviousFiles = compactEvent({
       branchEntries: [{
@@ -463,7 +467,7 @@ describe("compact-only extension", () => {
 
   it("fails closed on a replacement prompt larger than the selected model context", async () => {
     const fx = await fixture();
-    await writeProjectConfig(fx.cwd, { default: { prompt: "{{conversation}}" } });
+    await writeProjectConfig(fx.cwd, { version: 2, default: sameModel({ prompt: "{{conversation}}" }) });
     const diagnostic = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const large = compactEvent({ preparation: preparation({ messagesToSummarize: [{ role: "user", content: "x".repeat(120_000), timestamp: 1 }] }) });
 
@@ -474,7 +478,7 @@ describe("compact-only extension", () => {
 
   it("bounds file tags in a replacement-prompt summary so a long file list cannot fail it", async () => {
     const fx = await fixture();
-    await writeProjectConfig(fx.cwd, { default: { model: "other/summarizer", prompt: "summarize {{conversation}}" } });
+    await writeProjectConfig(fx.cwd, { version: 2, default: specified("other/summarizer", { prompt: "summarize {{conversation}}" }) });
     fx.completions.push(assistantResponse("tagged summary"));
     const read = new Set(Array.from({ length: 5_000 }, (_, index) => `src/generated/file-${index}.ts`));
     const longFileList = compactEvent({ preparation: preparation({ fileOps: { read, written: new Set<string>(), edited: new Set<string>() } }) });
@@ -488,7 +492,7 @@ describe("compact-only extension", () => {
 
   it("persists a session profile override and a reset marker through the Pi extension entry API", async () => {
     const fx = await fixture();
-    await writeProjectConfig(fx.cwd, { profiles: { fast: { model: "other/summarizer" } } });
+    await writeProjectConfig(fx.cwd, { version: 2, profiles: { fast: specified("other/summarizer") } });
     const commandContext = {
       cwd: fx.cwd,
       isProjectTrusted: () => true,
@@ -507,7 +511,7 @@ describe("compact-only extension", () => {
 
   it("round-trips one hook result through Pi's session projection without rewriting raw messages", async () => {
     const fx = await fixture();
-    await writeProjectConfig(fx.cwd, { default: { prompt: "summarize {{conversation}}" } });
+    await writeProjectConfig(fx.cwd, { version: 2, default: sameModel({ prompt: "summarize {{conversation}}" }) });
     fx.completions.push(assistantResponse("compact summary for the old request"));
     const session = SessionManager.inMemory(fx.cwd);
     const oldUserId = session.appendMessage({ role: "user", content: "old request to retain in summary", timestamp: 1 });
@@ -556,7 +560,7 @@ describe("compact-only extension", () => {
   it("passes a configured high thinking level to the alternate summarizer while chat thinking stays off", async () => {
     const fx = await fixture();
     fx.alternateModel.reasoning = true;
-    await writeProjectConfig(fx.cwd, { default: { model: "other/summarizer", thinkingLevel: "high" } });
+    await writeProjectConfig(fx.cwd, { version: 2, default: specified("other/summarizer", { thinkingLevel: "high" }) });
     fx.streams.push(assistantResponse("high-reasoning alternate-model summary"));
 
     const result = await fx.beforeCompact(compactEvent(), fx.context) as { compaction: { summary: string } };
@@ -571,7 +575,7 @@ describe("compact-only extension", () => {
   it("inherits the chat thinking level for the compact summarizer when no profile level is set", async () => {
     const fx = await fixture();
     fx.alternateModel.reasoning = true;
-    await writeProjectConfig(fx.cwd, { default: { model: "other/summarizer" } });
+    await writeProjectConfig(fx.cwd, { version: 2, default: specified("other/summarizer") });
     fx.streams.push(assistantResponse("inherited-level summary"));
     const thinkingContext = { ...fx.context, thinkingLevel: "low" } as ExtensionContext;
 
@@ -587,7 +591,7 @@ describe("compact-only extension", () => {
   it("lets an explicit off profile level beat an active chat thinking level", async () => {
     const fx = await fixture();
     fx.alternateModel.reasoning = true;
-    await writeProjectConfig(fx.cwd, { default: { model: "other/summarizer", thinkingLevel: "off" } });
+    await writeProjectConfig(fx.cwd, { version: 2, default: specified("other/summarizer", { thinkingLevel: "off" }) });
     fx.streams.push(assistantResponse("no-reasoning summary"));
     const thinkingContext = { ...fx.context, thinkingLevel: "high" } as ExtensionContext;
 
@@ -599,7 +603,7 @@ describe("compact-only extension", () => {
 
   it("omits the reasoning request field when the selected summarizer model does not support reasoning", async () => {
     const fx = await fixture();
-    await writeProjectConfig(fx.cwd, { default: { model: "other/summarizer", thinkingLevel: "high" } });
+    await writeProjectConfig(fx.cwd, { version: 2, default: specified("other/summarizer", { thinkingLevel: "high" }) });
     fx.streams.push(assistantResponse("non-reasoning model summary"));
 
     const result = await fx.beforeCompact(compactEvent(), fx.context) as { compaction: { summary: string } };
@@ -608,11 +612,12 @@ describe("compact-only extension", () => {
     expect("reasoning" in (fx.modelRegistry.streamSimple.mock.calls[0]![2] as object)).toBe(false);
   });
 
-  it("applies the profile thinking level to replacement-prompt requests when the model supports reasoning", async () => {
+  it("applies the summarizer thinking level to replacement-prompt requests when the model supports reasoning", async () => {
     const fx = await fixture();
     fx.alternateModel.reasoning = true;
     await writeProjectConfig(fx.cwd, {
-      default: { model: "other/summarizer", prompt: "summarize {{conversation}}", thinkingLevel: "high" },
+      version: 2,
+      default: specified("other/summarizer", { prompt: "summarize {{conversation}}", thinkingLevel: "high" }),
     });
     fx.completions.push(assistantResponse("replacement-prompt high summary"));
 
@@ -626,7 +631,8 @@ describe("compact-only extension", () => {
   it("keeps replacement-prompt requests without a reasoning-capable model free of a reasoning field", async () => {
     const fx = await fixture();
     await writeProjectConfig(fx.cwd, {
-      default: { prompt: "summarize {{conversation}}", thinkingLevel: "high" },
+      version: 2,
+      default: sameModel({ prompt: "summarize {{conversation}}", thinkingLevel: "high" }),
     });
     fx.completions.push(assistantResponse("chat-model prompt summary"));
 
@@ -638,7 +644,7 @@ describe("compact-only extension", () => {
 
   it("does not intercept compaction for a thinking-level-only profile", async () => {
     const fx = await fixture();
-    await writeProjectConfig(fx.cwd, { default: { thinkingLevel: "high" } });
+    await writeProjectConfig(fx.cwd, { version: 2, default: sameModel({ thinkingLevel: "high" }) });
 
     await expect(fx.beforeCompact(compactEvent(), fx.context)).resolves.toBeUndefined();
     expect(fx.modelRegistry.find).not.toHaveBeenCalled();
@@ -673,7 +679,7 @@ describe("compact activity status", () => {
     for (const reason of ["manual", "threshold", "overflow"] as const) {
       await expect(fx.beforeCompact(compactEvent({ reason }), fx.context)).resolves.toBeUndefined();
     }
-    await writeProjectConfig(fx.cwd, { default: { mode: "native" } });
+    await writeProjectConfig(fx.cwd, { version: 2, default: { summarizer: { mode: "native" } } });
     await expect(fx.beforeCompact(compactEvent(), fx.context)).resolves.toBeUndefined();
     await emit(fx, "session_compact", sessionCompactEvent("native summary", false, "threshold"));
     await emit(fx, "session_compact_failed", compactFailedEvent("overflow"));
@@ -683,7 +689,7 @@ describe("compact activity status", () => {
 
   it("shows Auto compact with the selected model while a configured model-only summarizer runs", async () => {
     const fx = await fixture({ mode: "tui" });
-    await writeProjectConfig(fx.cwd, { default: { model: "other/summarizer" } });
+    await writeProjectConfig(fx.cwd, { version: 2, default: specified("other/summarizer") });
     let release!: (value: ReturnType<typeof assistantResponse>) => void;
     const gated = new Promise<ReturnType<typeof assistantResponse>>((resolve) => { release = resolve; });
     fx.modelRegistry.streamSimple = vi.fn(() => ({ result: () => gated }));
@@ -702,7 +708,7 @@ describe("compact activity status", () => {
 
   it("uses a distinct Manual label only while running and clears it after Pi persists the result", async () => {
     const fx = await fixture({ mode: "tui" });
-    await writeProjectConfig(fx.cwd, { default: { model: "other/summarizer" } });
+    await writeProjectConfig(fx.cwd, { version: 2, default: specified("other/summarizer") });
     fx.streams.push(assistantResponse("manual compact summary"));
 
     const result = await fx.beforeCompact(compactEvent({ reason: "manual" }), fx.context) as { compaction: { summary: string } };
@@ -717,13 +723,13 @@ describe("compact activity status", () => {
 
   it("leaves no footer after success, native pass-through, or a later session shutdown", async () => {
     const fx = await fixture({ mode: "tui" });
-    await writeProjectConfig(fx.cwd, { default: { model: "other/summarizer" } });
+    await writeProjectConfig(fx.cwd, { version: 2, default: specified("other/summarizer") });
     fx.streams.push(assistantResponse("earlier configured summary"));
     const result = await fx.beforeCompact(compactEvent(), fx.context) as { compaction: { summary: string } };
     await emit(fx, "session_compact", sessionCompactEvent(result.compaction.summary, true));
     expect(fx.ui.setStatus).toHaveBeenLastCalledWith("pi-controlled-compactor", undefined);
 
-    await writeProjectConfig(fx.cwd, { default: { mode: "native" } });
+    await writeProjectConfig(fx.cwd, { version: 2, default: { summarizer: { mode: "native" } } });
     await expect(fx.beforeCompact(compactEvent({ reason: "threshold" }), fx.context)).resolves.toBeUndefined();
     await emit(fx, "session_compact", sessionCompactEvent("native summary", false, "threshold"));
     await emit(fx, "session_shutdown", { type: "session_shutdown", reason: "new" });
@@ -733,7 +739,7 @@ describe("compact activity status", () => {
 
   it("labels a whole-prompt profile without a model override with the current chat model id", async () => {
     const fx = await fixture({ mode: "tui" });
-    await writeProjectConfig(fx.cwd, { default: { prompt: "summarize {{conversation}}" } });
+    await writeProjectConfig(fx.cwd, { version: 2, default: sameModel({ prompt: "summarize {{conversation}}" }) });
     fx.completions.push(assistantResponse("replacement-prompt summary"));
 
     const result = await fx.beforeCompact(compactEvent({ reason: "overflow" }), fx.context) as { compaction: { summary: string } };
@@ -745,7 +751,7 @@ describe("compact activity status", () => {
 
   it("preserves the selected model ID's case in the running status", async () => {
     const fx = await fixture({ mode: "tui" });
-    await writeProjectConfig(fx.cwd, { default: { prompt: "summarize {{conversation}}" } });
+    await writeProjectConfig(fx.cwd, { version: 2, default: sameModel({ prompt: "summarize {{conversation}}" }) });
     fx.completions.push(assistantResponse("case-sensitive model summary"));
     const mixedCaseContext = { ...fx.context, model: { ...fx.chatModel, id: "Model-MiX-2" } } as ExtensionContext;
     const result = await fx.beforeCompact(compactEvent({ reason: "threshold" }), mixedCaseContext) as { compaction: { summary: string } };
@@ -756,7 +762,7 @@ describe("compact activity status", () => {
 
   it("labels a running compaction with a generic name when the configured summarizer model is unavailable", async () => {
     const fx = await fixture({ mode: "tui" });
-    await writeProjectConfig(fx.cwd, { default: { model: "other/missing" } });
+    await writeProjectConfig(fx.cwd, { version: 2, default: specified("other/missing") });
 
     await expect(fx.beforeCompact(compactEvent({ reason: "threshold" }), fx.context)).resolves.toEqual({ cancel: true });
     expect(fx.ui.setStatus).toHaveBeenCalledWith("pi-controlled-compactor", "Auto compact (configured summarizer)");
@@ -765,7 +771,7 @@ describe("compact activity status", () => {
 
   it("clears the status on fail-closed failures without claiming success", async () => {
     const fx = await fixture({ mode: "tui" });
-    await writeProjectConfig(fx.cwd, { default: { prompt: "summarize {{conversation}}" } });
+    await writeProjectConfig(fx.cwd, { version: 2, default: sameModel({ prompt: "summarize {{conversation}}" }) });
     fx.completions.push(assistantResponse("", "stop"));
 
     await expect(fx.beforeCompact(compactEvent(), fx.context)).resolves.toEqual({ cancel: true });
@@ -777,7 +783,7 @@ describe("compact activity status", () => {
 
   it("clears the status on cancellation", async () => {
     const fx = await fixture({ mode: "tui" });
-    await writeProjectConfig(fx.cwd, { default: { model: "other/summarizer" } });
+    await writeProjectConfig(fx.cwd, { version: 2, default: specified("other/summarizer") });
 
     await expect(fx.beforeCompact(compactEvent({ signal: abortedSignal() }), fx.context)).resolves.toEqual({ cancel: true });
     expect(fx.ui.setStatus).toHaveBeenCalledWith("pi-controlled-compactor", "Manual compact (summarizer)");
@@ -788,7 +794,7 @@ describe("compact activity status", () => {
 
   it("clears the status without a success notice when an explicit native fallback completes natively", async () => {
     const fx = await fixture({ mode: "tui" });
-    await writeProjectConfig(fx.cwd, { default: { prompt: "summarize {{conversation}}", failurePolicy: "native" } });
+    await writeProjectConfig(fx.cwd, { version: 2, default: sameModel({ prompt: "summarize {{conversation}}", failurePolicy: "native" }) });
     fx.completions.push(assistantResponse("partial", "length"));
 
     await expect(fx.beforeCompact(compactEvent({ reason: "threshold" }), fx.context)).resolves.toBeUndefined();
@@ -802,7 +808,7 @@ describe("compact activity status", () => {
 
   it("clears the status when another extension's result is persisted instead of ours", async () => {
     const fx = await fixture({ mode: "tui" });
-    await writeProjectConfig(fx.cwd, { default: { model: "other/summarizer" } });
+    await writeProjectConfig(fx.cwd, { version: 2, default: specified("other/summarizer") });
     fx.streams.push(assistantResponse("our summary"));
     await fx.beforeCompact(compactEvent(), fx.context);
     await emit(fx, "session_compact", sessionCompactEvent("a later extension's different summary", true, "manual"));
@@ -812,7 +818,7 @@ describe("compact activity status", () => {
 
   it("clears the status on session shutdown and stays silent afterwards", async () => {
     const fx = await fixture({ mode: "tui" });
-    await writeProjectConfig(fx.cwd, { default: { model: "other/summarizer" } });
+    await writeProjectConfig(fx.cwd, { version: 2, default: specified("other/summarizer") });
     let release!: (value: ReturnType<typeof assistantResponse>) => void;
     const gated = new Promise<ReturnType<typeof assistantResponse>>((resolve) => { release = resolve; });
     fx.modelRegistry.streamSimple = vi.fn(() => ({ result: () => gated }));
@@ -841,7 +847,7 @@ describe("compact activity status", () => {
   it("emits no TUI-only status or notice in rpc, json, and print modes", async () => {
     for (const mode of ["rpc", "json", "print"] as const) {
       const fx = await fixture({ mode });
-      await writeProjectConfig(fx.cwd, { default: { model: "other/summarizer" } });
+      await writeProjectConfig(fx.cwd, { version: 2, default: specified("other/summarizer") });
       fx.streams.push(assistantResponse("mode-gated summary"));
       const result = await fx.beforeCompact(compactEvent({ reason: "threshold" }), fx.context) as { compaction: { summary: string } };
       expect(result.compaction.summary).toContain("mode-gated summary");
@@ -853,7 +859,7 @@ describe("compact activity status", () => {
 
   it("keeps compaction results intact when UI calls fail", async () => {
     const fx = await fixture({ mode: "tui" });
-    await writeProjectConfig(fx.cwd, { default: { model: "other/summarizer" } });
+    await writeProjectConfig(fx.cwd, { version: 2, default: specified("other/summarizer") });
     fx.streams.push(assistantResponse("summary despite broken footer"));
     const brokenStatusUi = { notify: vi.fn(), setStatus: vi.fn(() => { throw new Error("footer unavailable"); }) };
 
@@ -874,7 +880,7 @@ describe("compact activity status", () => {
 describe("the port a custom summarizer receives", () => {
   it("has the three members the summarizer uses and no compact, and calling them leaves pi's compact alone", async () => {
     const fx = await fixture();
-    await writeProjectConfig(fx.cwd, { default: { prompt: "summarize {{conversation}}" } });
+    await writeProjectConfig(fx.cwd, { version: 2, default: sameModel({ prompt: "summarize {{conversation}}" }) });
     const compact = vi.fn();
     Object.assign(fx.context, { compact });
     let received: { session: Record<string, unknown>; model: unknown } | undefined;
@@ -922,7 +928,7 @@ describe("idle compaction after the prompt cache goes cold", () => {
 
   it("does nothing without an idle policy", async () => {
     const fx = await idleFixture();
-    await writeUserConfig(fx.agentDir, { default: { model: "other/summarizer" } });
+    await writeUserConfig(fx.agentDir, { version: 2, default: specified("other/summarizer") });
     await fx.endRun();
     vi.advanceTimersByTime(24 * 60 * 60_000);
     expect(fx.compact).not.toHaveBeenCalled();
@@ -930,7 +936,7 @@ describe("idle compaction after the prompt cache goes cold", () => {
 
   it("compacts once after the configured idle time and labels the running compaction", async () => {
     const fx = await idleFixture();
-    await writeUserConfig(fx.agentDir, { models: { "chat/chat-model": { model: "other/summarizer", idleCompact: { afterIdleMinutes: 10, minContextTokens: 100_000 } } } });
+    await writeUserConfig(fx.agentDir, { version: 2, models: { "chat/chat-model": { ...specified("other/summarizer"), idle: { afterIdleMinutes: 10, minContextTokens: 100_000 } } } });
     await fx.endRun();
     vi.advanceTimersByTime(10 * 60_000 - 1);
     expect(fx.compact).not.toHaveBeenCalled();
@@ -949,7 +955,7 @@ describe("idle compaction after the prompt cache goes cold", () => {
   it("is cancelled by new activity, a model change, or shutdown before it fires", async () => {
     for (const name of ["agent_start", "input", "model_select", "session_shutdown"]) {
       const fx = await idleFixture();
-      await writeUserConfig(fx.agentDir, { default: { idleCompact: { afterIdleMinutes: 5 } } });
+      await writeUserConfig(fx.agentDir, { version: 2, default: { idle: { afterIdleMinutes: 5 } } });
       await fx.endRun();
       vi.advanceTimersByTime(4 * 60_000);
       fx.handler(name)({ type: name }, fx.context);
@@ -963,7 +969,7 @@ describe("idle compaction after the prompt cache goes cold", () => {
     const cases = [{ tokens: 49_999 }, { idle: false }, { tokens: null }, { mode: "print" as const }, { mode: "json" as const }];
     for (const options of cases) {
       const fx = await idleFixture(options);
-      await writeUserConfig(fx.agentDir, { default: { idleCompact: { afterIdleMinutes: 5 } } });
+      await writeUserConfig(fx.agentDir, { version: 2, default: { idle: { afterIdleMinutes: 5 } } });
       await fx.endRun();
       vi.advanceTimersByTime(60 * 60_000);
       expect(fx.compact, JSON.stringify(options)).not.toHaveBeenCalled();
@@ -973,7 +979,7 @@ describe("idle compaction after the prompt cache goes cold", () => {
 
   it("reaches pi's compact only through the idle timer: no other handler or command calls it", async () => {
     const fx = await idleFixture();
-    await writeUserConfig(fx.agentDir, { default: { idleCompact: { afterIdleMinutes: 5 } } });
+    await writeUserConfig(fx.agentDir, { version: 2, default: { idle: { afterIdleMinutes: 5 } } });
     for (const name of ["session_compact", "session_compact_failed", "session_shutdown", "agent_start", "input", "model_select"]) {
       fx.handler(name)({ type: name }, fx.context);
     }
@@ -990,7 +996,7 @@ describe("idle compaction after the prompt cache goes cold", () => {
 
   it("reports a real idle compaction failure but not a fail-closed cancellation", async () => {
     const fx = await idleFixture({ mode: "rpc" });
-    await writeUserConfig(fx.agentDir, { default: { idleCompact: { afterIdleMinutes: 5 } } });
+    await writeUserConfig(fx.agentDir, { version: 2, default: { idle: { afterIdleMinutes: 5 } } });
     for (const [message, reported] of [["Compaction cancelled", false], ["Codex error: overloaded", true]] as const) {
       fx.compact.mockClear();
       fx.ui.notify.mockClear();
@@ -1005,7 +1011,7 @@ describe("idle compaction after the prompt cache goes cold", () => {
 
   it("labels only the compaction the timer started: once pi reports it done, the next one is an ordinary compaction", async () => {
     const fx = await idleFixture();
-    await writeUserConfig(fx.agentDir, { default: { model: "other/summarizer", idleCompact: { afterIdleMinutes: 5, minContextTokens: 1 } } });
+    await writeUserConfig(fx.agentDir, { version: 2, default: { ...specified("other/summarizer"), idle: { afterIdleMinutes: 5, minContextTokens: 1 } } });
     await fx.endRun();
     vi.advanceTimersByTime(5 * 60_000);
     expect(fx.compact).toHaveBeenCalledTimes(1);
@@ -1031,8 +1037,9 @@ describe("idle compaction after the prompt cache goes cold", () => {
     for (const [profile, expected] of [[undefined, 1], ["quiet", 0], ["native", 0]] as const) {
       const fx = await idleFixture();
       await writeUserConfig(fx.agentDir, {
-        models: { "chat/chat-model": { idleCompact: { afterIdleMinutes: 5 } } },
-        profiles: { quiet: { idleCompact: false } },
+        version: 2,
+        models: { "chat/chat-model": { idle: { afterIdleMinutes: 5 } } },
+        profiles: { quiet: { idle: { enabled: false } } },
       });
       if (profile) fx.sessionEntries.push({ type: "custom", customType: SESSION_PROFILE_ENTRY, data: { version: 1, profile } });
       await fx.endRun();
@@ -1049,7 +1056,7 @@ describe("idle compaction after the prompt cache goes cold", () => {
     const read = async () => JSON.parse(await readFile(file, "utf8"));
 
     await run("on");
-    expect(await read()).toEqual({ default: { idleCompact: { enabled: true } } });
+    expect(await read()).toEqual({ version: 2, default: { idle: { enabled: true } } });
     expect((await stat(file)).mode & 0o777).toBe(0o600);
     expect(fx.ui.notify).toHaveBeenLastCalledWith(expect.stringContaining("all chats: on, after 60 min idle"), "info");
     await fx.endRun();
@@ -1057,16 +1064,18 @@ describe("idle compaction after the prompt cache goes cold", () => {
     expect(fx.compact).toHaveBeenCalledTimes(1);
 
     await writeUserConfig(fx.agentDir, {
-      default: { model: "other/summarizer", idleCompact: { minContextTokens: 1000 } },
-      models: { "x/y": { prompt: "Summarize {{conversation}}" } },
+      version: 2,
+      default: { ...specified("other/summarizer"), idle: { minContextTokens: 1000 } },
+      models: { "x/y": sameModel({ prompt: "Summarize {{conversation}}" }) },
     });
     await run("on 30");
     expect(await read()).toEqual({
-      default: { model: "other/summarizer", idleCompact: { minContextTokens: 1000, enabled: true, afterIdleMinutes: 30 } },
-      models: { "x/y": { prompt: "Summarize {{conversation}}" } },
+      version: 2,
+      default: { ...specified("other/summarizer"), idle: { minContextTokens: 1000, enabled: true, afterIdleMinutes: 30 } },
+      models: { "x/y": sameModel({ prompt: "Summarize {{conversation}}" }) },
     });
     await run("off");
-    expect((await read()).default.idleCompact).toEqual({ minContextTokens: 1000, enabled: false, afterIdleMinutes: 30 });
+    expect((await read()).default.idle).toEqual({ minContextTokens: 1000, enabled: false, afterIdleMinutes: 30 });
     expect(fx.ui.notify).toHaveBeenLastCalledWith(expect.stringContaining("all chats: off"), "info");
     fx.compact.mockClear();
     await fx.endRun();
@@ -1076,7 +1085,7 @@ describe("idle compaction after the prompt cache goes cold", () => {
 
   it("/compact-idle keeps the permissions of an existing config file", async () => {
     const fx = await idleFixture();
-    await writeUserConfig(fx.agentDir, { default: { model: "other/summarizer" } });
+    await writeUserConfig(fx.agentDir, { version: 2, default: specified("other/summarizer") });
     const file = join(fx.agentDir, "pi-controlled-compactor.json");
     await chmod(file, 0o664);
 
@@ -1088,16 +1097,37 @@ describe("idle compaction after the prompt cache goes cold", () => {
     }
 
     expect((await stat(file)).mode & 0o777).toBe(0o664);
-    expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ default: { model: "other/summarizer", idleCompact: { enabled: true } } });
+    expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ version: 2, default: { ...specified("other/summarizer"), idle: { enabled: true } } });
   });
 
   it("/compact-idle status names a higher layer that overrides the global setting", async () => {
     const fx = await idleFixture();
-    await writeUserConfig(fx.agentDir, { default: { idleCompact: {} }, models: { "chat/chat-model": { idleCompact: false } } });
+    await writeUserConfig(fx.agentDir, { version: 2, default: { idle: {} }, models: { "chat/chat-model": { idle: { enabled: false } } } });
     await fx.commands.get("compact-idle")!.handler("", fx.context as never);
     const text = String(fx.ui.notify.mock.calls.at(-1)![0]);
     expect(text).toContain("all chats: on, after 60 min idle, at least 50000 context tokens");
     expect(text).toContain("This session (chat/chat-model): off, set by models.chat/chat-model");
+  });
+
+  it("/compact-idle status names a native session, refuses an unknown profile, and says so when there is no chat model", async () => {
+    const fx = await idleFixture();
+    await writeUserConfig(fx.agentDir, { version: 2, default: { idle: { afterIdleMinutes: 20 } } });
+    const status = async () => {
+      await fx.commands.get("compact-idle")!.handler("status", fx.context as never);
+      return fx.ui.notify.mock.calls.at(-1)!;
+    };
+    const select = (profile: string) => {
+      fx.sessionEntries.length = 0;
+      fx.sessionEntries.push({ type: "custom", customType: SESSION_PROFILE_ENTRY, data: { version: 1, profile } });
+    };
+
+    select("native");
+    expect(String((await status())[0]).split("\n")[1]).toBe("This session (chat/chat-model): off, set by session profile native.");
+    select("gone");
+    expect(await status()).toEqual(['Could not read idle compaction: Unknown compaction profile "gone"', "error"]);
+    fx.sessionEntries.length = 0;
+    (fx.context as unknown as { model: undefined }).model = undefined;
+    expect(String((await status())[0]).split("\n")[1]).toBe("This session (no model): on, after 20 min idle, at least 50000 context tokens.");
   });
 
   it("/compact-idle never overwrites an invalid file and rejects bad arguments", async () => {
@@ -1118,7 +1148,7 @@ describe("idle compaction after the prompt cache goes cold", () => {
 
   it("ignores a stale context instead of throwing from the timer", async () => {
     const fx = await idleFixture();
-    await writeUserConfig(fx.agentDir, { default: { idleCompact: { afterIdleMinutes: 5 } } });
+    await writeUserConfig(fx.agentDir, { version: 2, default: { idle: { afterIdleMinutes: 5 } } });
     await fx.endRun();
     (fx.context as unknown as { isIdle: () => boolean }).isIdle = () => { throw new Error("stale extension context"); };
     expect(() => vi.advanceTimersByTime(5 * 60_000)).not.toThrow();

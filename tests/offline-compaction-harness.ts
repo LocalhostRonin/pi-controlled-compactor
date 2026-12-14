@@ -59,6 +59,8 @@ export interface OfflineCompactionHarnessOptions {
   extensions?: InlineExtension[];
   createExtensions?: (paths: { cwd: string; agentDir: string }) => InlineExtension[];
   keepRecentTokens?: number;
+  /** The context window the chat model reports; pi's virtual models report 0. */
+  chatContextWindow?: number;
   projectTrusted?: boolean;
   sessionEntries?: FileEntry[];
   responses?: FauxResponseStep[];
@@ -97,7 +99,7 @@ export async function createOfflineCompactionHarness(
     const provider = fauxProvider({
       provider: OFFLINE_PROVIDER_ID,
       api: `${OFFLINE_PROVIDER_ID}-api`,
-      models: [{ id: OFFLINE_MODEL_ID, contextWindow: 32_000, maxTokens: 2_048 }],
+      models: [{ id: OFFLINE_MODEL_ID, contextWindow: options.chatContextWindow ?? 32_000, maxTokens: 2_048 }],
       tokenSize: { min: 8, max: 8 },
     });
     const summarizerProvider = fauxProvider({

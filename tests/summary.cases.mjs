@@ -12,7 +12,9 @@ import {
   findSingleSplitBoundary,
   formatFileOperations,
   hasPrompt,
+  interceptsCompaction,
   renderPrompt,
+  summarizerModel,
 } from "../src/core/summary.ts";
 
 const VALUES = { conversation: "CONVERSATION", previousSummary: "PREVIOUS", turnPrefix: "PREFIX", customInstructions: "FOCUS" };
@@ -40,10 +42,20 @@ test("a placeholder the compactor does not fill is refused by name, not left in 
   assert.throws(() => renderPrompt("{{conversation}} {{history}}", VALUES), { message: "Unsupported compact prompt placeholder {{history}}" });
 });
 
-test("a profile has a prompt only when the prompt is not empty", () => {
-  assert.equal(hasPrompt({ prompt: "x" }), true);
-  assert.equal(hasPrompt({ prompt: "" }), false);
-  assert.equal(hasPrompt({ model: "a/b" }), false);
+test("a summarizer has a prompt only when the prompt is not empty", () => {
+  assert.equal(hasPrompt({ mode: "same-model", prompt: "x" }), true);
+  assert.equal(hasPrompt({ mode: "same-model", prompt: "" }), false);
+  assert.equal(hasPrompt({ mode: "specified", models: ["a/b"] }), false);
+});
+
+test("a summarizer intercepts compaction when a model is named or a prompt replaces pi's, and its model is the first one named", () => {
+  assert.equal(interceptsCompaction({ mode: "native" }), false);
+  assert.equal(interceptsCompaction({ mode: "same-model" }), false);
+  assert.equal(interceptsCompaction({ mode: "same-model", thinkingLevel: "high", failurePolicy: "native" }), false);
+  assert.equal(interceptsCompaction({ mode: "same-model", prompt: "x" }), true);
+  assert.equal(interceptsCompaction({ mode: "specified", models: ["a/b"] }), true);
+  assert.equal(summarizerModel({ mode: "specified", models: ["a/b", "c/d"] }), "a/b");
+  assert.equal(summarizerModel({ mode: "same-model", prompt: "x" }), undefined);
 });
 
 test("the budget error is its own type with its own name, and the file tags follow a trimmed summary", () => {

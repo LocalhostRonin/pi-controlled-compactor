@@ -9,8 +9,8 @@ import * as fc from "fast-check";
 import { Value } from "typebox/value";
 import { checkConfig, CONFIG_SHAPE_CHANGED, parseConfig } from "../src/core/config-parse.ts";
 import type { ConfigIssue, ConfigScope } from "../src/core/config-parse.ts";
-import { EMPTY_CONFIG, layersFor, resolveSettings } from "../src/core/config-resolve.ts";
-import type { LoadedConfig } from "../src/core/config-resolve.ts";
+import { describeIdleSource, EMPTY_CONFIG, hasProfile, layersFor, resolveIdle, resolveSettings, resolveSummarizer } from "../src/core/config-resolve.ts";
+import type { ContextWindow, LoadedConfig, ModelRef } from "../src/core/config-resolve.ts";
 import * as schemaModule from "../src/core/config-schema.ts";
 import {
   ConfigFileSchema,
@@ -20,6 +20,7 @@ import {
   THINKING_LEVELS,
 } from "../src/core/config-schema.ts";
 import type { ConfigFile, ConfigLayer, ProjectConfigFile, ResolvedSettings, Summarizer } from "../src/core/config-schema.ts";
+import { readContextWindow } from "../src/pi/model-window.ts";
 
 export interface Check {
   name: string;
@@ -35,6 +36,14 @@ const MODEL_PHRASE = "an exact provider/modelId string";
 const NON_EMPTY = "a non-empty string";
 
 const SESSION_ID = "0194d2a0-7c1e-7b3a-9f10-5d2c8e1a4b60";
+
+const ref = (provider: string, modelId: string): ModelRef => ({ provider, modelId });
+
+function win(tokens: number): ContextWindow {
+  const reading = readContextWindow({ contextWindow: tokens });
+  if (reading.kind === "unknown") throw new Error(`${tokens} is not a context window`);
+  return reading.window;
+}
 
 const FULL_FILE = {
   version: 2,
@@ -392,7 +401,7 @@ check("when typebox stops listing errors, the refusal says there may be more", (
 });
 
 check("with nothing configured every setting is the shipped default, scaled to the model's window", () => {
-  const resolved = resolveSettings(loaded(), "acme", "chat-large", 200_000);
+  const resolved = resolveSettings(loaded(), ref("acme", "chat-large"), win(200_000));
   assert.deepEqual(resolved, {
     summarizer: { mode: "native" },
     limits: { hard: 160_000, softGap: 30_000, endOfTurn: 0 },
@@ -402,11 +411,11 @@ check("with nothing configured every setting is the shipped default, scaled to t
     memoryDir: ".pi-memory",
   });
   assert.equal(Value.Check(ResolvedSettingsSchema, resolved), true);
-  const tiny = resolveSettings(loaded(), "acme", "chat-large", 1);
+  const tiny = resolveSettings(loaded(), ref("acme", "chat-large"), win(1));
   assert.deepEqual([tiny.limits.hard, tiny.compactNow.minContext], [1, 1]);
-  const small = resolveSettings(loaded(), "acme", "chat-large", 3);
+  const small = resolveSettings(loaded(), ref("acme", "chat-large"), win(3));
   assert.deepEqual([small.limits.hard, small.compactNow.minContext], [2, 1]);
-  assert.deepEqual(resolveSettings(loaded(), "acme", "chat-large", 1_000_000).limits.hard, 800_000);
+  assert.deepEqual(resolveSettings(loaded(), ref("acme", "chat-large"), win(1_000_000)).limits.hard, 800_000);
 });
 
 check("the model beats the provider and the provider beats the default, field by field", () => {
@@ -415,13 +424,13 @@ check("the model beats the provider and the provider beats the default, field by
     providers: { acme: { limits: { hard: 200, softGap: 20 }, compactNow: { minContext: 22 } } },
     models: { "acme/chat-large": { limits: { hard: 300 } } },
   });
-  const resolved = resolveSettings(config, "acme", "chat-large", 1000);
+  const resolved = resolveSettings(config, ref("acme", "chat-large"), win(1000));
   assert.deepEqual(resolved.limits, { hard: 300, softGap: 20, endOfTurn: 1 });
   assert.equal(resolved.compactNow.minContext, 22);
   assert.equal(resolved.due.maxTurns, 5);
-  const otherModel = resolveSettings(config, "acme", "chat-small", 1000);
+  const otherModel = resolveSettings(config, ref("acme", "chat-small"), win(1000));
   assert.deepEqual(otherModel.limits, { hard: 200, softGap: 20, endOfTurn: 1 });
-  const otherProvider = resolveSettings(config, "other", "chat-large", 1000);
+  const otherProvider = resolveSettings(config, ref("other", "chat-large"), win(1000));
   assert.deepEqual([otherProvider.limits.hard, otherProvider.compactNow.minContext], [100, 11]);
 });
 
@@ -430,30 +439,30 @@ check("the project file beats the user file at the same level, and a model entry
     { default: { due: { notice: "user default" }, limits: { hard: 1, softGap: 2 } }, models: { "a/m": { limits: { hard: 3 } } } },
     { default: { due: { notice: "project default" }, limits: { hard: 4, softGap: 5 } }, models: { "a/m": { limits: { softGap: 6 } } } },
   );
-  const resolved = resolveSettings(config, "a", "m", 100);
+  const resolved = resolveSettings(config, ref("a", "m"), win(100));
   assert.equal(resolved.due.notice, "project default");
   assert.deepEqual(resolved.limits, { hard: 3, softGap: 6, endOfTurn: 0 });
-  assert.deepEqual(resolveSettings(config, "a", "z", 100).limits, { hard: 4, softGap: 5, endOfTurn: 0 });
+  assert.deepEqual(resolveSettings(config, ref("a", "z"), win(100)).limits, { hard: 4, softGap: 5, endOfTurn: 0 });
 });
 
 check("the summarizer is taken whole from the most specific layer that sets it", () => {
   const specified: Summarizer = { mode: "specified", models: ["acme/a", "acme/b"], prompt: "p {{conversation}}", summaryRetries: 4 };
   const config = loaded({ default: { summarizer: specified }, providers: { acme: { summarizer: { mode: "same-model", thinkingLevel: "low" } } } });
-  assert.deepEqual(resolveSettings(config, "acme", "m", 100).summarizer, { mode: "same-model", thinkingLevel: "low" });
-  assert.deepEqual(resolveSettings(config, "other", "m", 100).summarizer, specified);
+  assert.deepEqual(resolveSettings(config, ref("acme", "m"), win(100)).summarizer, { mode: "same-model", thinkingLevel: "low" });
+  assert.deepEqual(resolveSettings(config, ref("other", "m"), win(100)).summarizer, specified);
   const native = loaded({ default: { summarizer: specified }, models: { "acme/m": { summarizer: { mode: "native" } } } });
-  assert.deepEqual(resolveSettings(native, "acme", "m", 100).summarizer, { mode: "native" });
+  assert.deepEqual(resolveSettings(native, ref("acme", "m"), win(100)).summarizer, { mode: "native" });
 });
 
 check("idle settings merge per field, and idle is on once any layer configures it unless a layer says otherwise", () => {
   const configured = loaded({ providers: { acme: { idle: { afterIdleMinutes: 5 } } } });
-  assert.deepEqual(resolveSettings(configured, "acme", "m", 100).idle, { enabled: true, afterIdleMinutes: 5, minContextTokens: 50_000 });
-  assert.deepEqual(resolveSettings(configured, "other", "m", 100).idle, { enabled: false, afterIdleMinutes: 60, minContextTokens: 50_000 });
+  assert.deepEqual(resolveSettings(configured, ref("acme", "m"), win(100)).idle, { enabled: true, afterIdleMinutes: 5, minContextTokens: 50_000 });
+  assert.deepEqual(resolveSettings(configured, ref("other", "m"), win(100)).idle, { enabled: false, afterIdleMinutes: 60, minContextTokens: 50_000 });
   const off = loaded({ default: { idle: { enabled: false, minContextTokens: 9 } }, models: { "acme/m": { idle: { afterIdleMinutes: 5 } } } });
-  assert.deepEqual(resolveSettings(off, "acme", "m", 100).idle, { enabled: false, afterIdleMinutes: 5, minContextTokens: 9 });
+  assert.deepEqual(resolveSettings(off, ref("acme", "m"), win(100)).idle, { enabled: false, afterIdleMinutes: 5, minContextTokens: 9 });
   const reenabled = loaded({ default: { idle: { enabled: false } }, models: { "acme/m": { idle: { enabled: true } } } });
-  assert.equal(resolveSettings(reenabled, "acme", "m", 100).idle.enabled, true);
-  assert.equal(resolveSettings(reenabled, "acme", "other", 100).idle.enabled, false);
+  assert.equal(resolveSettings(reenabled, ref("acme", "m"), win(100)).idle.enabled, true);
+  assert.equal(resolveSettings(reenabled, ref("acme", "other"), win(100)).idle.enabled, false);
 });
 
 check("a session's own overrides sit above the model entries, and a named profile above everything, project over user", () => {
@@ -466,7 +475,7 @@ check("a session's own overrides sit above the model entries, and a named profil
     { profiles: { focused: { due: { notice: "project profile" } } } },
   );
   const pick = (selection: { sessionId?: string; profile?: string }) => {
-    const resolved = resolveSettings(config, "a", "m", 100, selection);
+    const resolved = resolveSettings(config, ref("a", "m"), win(100), selection);
     return [resolved.due.notice, resolved.limits.hard];
   };
   assert.deepEqual(pick({}), ["model", 80]);
@@ -480,13 +489,13 @@ check("a session's own overrides sit above the model entries, and a named profil
 check("a project file cannot carry sessions: the type refuses it, and a session entry in it would not be read", () => {
   // @ts-expect-error sessions are kept in the user file only, so the project file's type has no sessions
   const projectOnly = loaded({}, { sessions: { s1: { label: "one", memoryDir: "dir", overrides: { due: { notice: "from project" } } } } });
-  const resolved = resolveSettings(projectOnly, "a", "m", 100, { sessionId: "s1" });
+  const resolved = resolveSettings(projectOnly, ref("a", "m"), win(100), { sessionId: "s1" });
   assert.deepEqual([resolved.due.notice, resolved.memoryDir], [DEFAULT_SETTINGS.due.notice, ".pi-memory"]);
 });
 
 check("the memory directory is the enrolled session's own, else the project file's, else the user file's, else the shipped default", () => {
   const user = { memoryDir: "user dir", sessions: { s1: { label: "one", memoryDir: "session dir" } } };
-  const pick = (config: LoadedConfig, selection: { sessionId?: string; profile?: string } = {}) => resolveSettings(config, "a", "m", 100, selection).memoryDir;
+  const pick = (config: LoadedConfig, selection: { sessionId?: string; profile?: string } = {}) => resolveSettings(config, ref("a", "m"), win(100), selection).memoryDir;
   assert.equal(pick(loaded(user, { memoryDir: "project dir" }), { sessionId: "s1" }), "session dir");
   assert.equal(pick(loaded(user, { memoryDir: "project dir" }), { sessionId: "unknown" }), "project dir");
   assert.equal(pick(loaded(user, { memoryDir: "project dir" })), "project dir");
@@ -504,20 +513,67 @@ check("layers are listed lowest first: defaults, providers, models, the session,
     { default: note("ud"), providers: { a: note("up") }, models: { "a/m": note("um") }, profiles: { f: note("uf") }, sessions: { s: { label: "l", memoryDir: "d", overrides: note("us") } } },
     { default: note("pd"), providers: { a: note("pp") }, models: { "a/m": note("pm") }, profiles: { f: note("pf") } },
   );
-  assert.deepEqual(layersFor(config, "a", "m", { sessionId: "s", profile: "f" }).map((layer) => layer.due?.notice), ["ud", "pd", "up", "pp", "um", "pm", "us", "uf", "pf"]);
-  assert.deepEqual(layersFor(config, "a", "m").map((layer) => layer.due?.notice), ["ud", "pd", "up", "pp", "um", "pm"]);
-  assert.deepEqual(layersFor(loaded(), "a", "m"), []);
+  assert.deepEqual(layersFor(config, ref("a", "m"), { sessionId: "s", profile: "f" }).map((layer) => layer.due?.notice), ["ud", "pd", "up", "pp", "um", "pm", "us", "uf", "pf"]);
+  assert.deepEqual(layersFor(config, ref("a", "m")).map((layer) => layer.due?.notice), ["ud", "pd", "up", "pp", "um", "pm"]);
+  assert.deepEqual(layersFor(loaded(), ref("a", "m")), []);
+});
+
+check("the summarizer and the idle settings resolve without a window, and for no model only the default layers apply", () => {
+  const specified: Summarizer = { mode: "specified", models: ["acme/a"] };
+  const config = loaded(
+    {
+      default: { summarizer: specified, idle: { afterIdleMinutes: 5 } },
+      models: { "a/m": { summarizer: { mode: "native" }, idle: { minContextTokens: 9 } } },
+      profiles: { focused: { idle: { enabled: false } } },
+      sessions: { s1: { label: "one", memoryDir: "dir", overrides: { summarizer: { mode: "same-model", thinkingLevel: "low" } } } },
+    },
+    { default: { idle: { minContextTokens: 7 } } },
+  );
+  const settings = resolveSettings(config, ref("a", "m"), win(100), { sessionId: "s1", profile: "focused" });
+  assert.deepEqual(resolveSummarizer(config, ref("a", "m"), { sessionId: "s1", profile: "focused" }), settings.summarizer);
+  assert.deepEqual(resolveIdle(config, ref("a", "m"), { sessionId: "s1", profile: "focused" }), settings.idle);
+  assert.deepEqual(resolveSummarizer(config, ref("a", "m")), { mode: "native" });
+  assert.deepEqual(resolveSummarizer(config, undefined), specified);
+  assert.deepEqual(resolveSummarizer(config, undefined, { sessionId: "s1" }), { mode: "same-model", thinkingLevel: "low" });
+  assert.deepEqual(resolveIdle(config, undefined), { enabled: true, afterIdleMinutes: 5, minContextTokens: 7 });
+  assert.deepEqual(resolveIdle(config, undefined, { profile: "focused" }), { enabled: false, afterIdleMinutes: 5, minContextTokens: 7 });
+  assert.deepEqual(resolveSummarizer(loaded(), undefined), { mode: "native" });
+  assert.deepEqual(layersFor(config, undefined).length, 2);
+});
+
+check("a profile exists when either file names it, and the name of an Object member is not a profile", () => {
+  const config = loaded({ profiles: { user: {} } }, { profiles: { project: {} } });
+  assert.deepEqual(["user", "project", "gone", "native", "constructor", "__proto__"].map((name) => hasProfile(config, name)), [true, true, false, false, false, false]);
+});
+
+check("the source of an idle setting is the highest layer that sets it, and the user default and a summarizer never name one", () => {
+  const on: ConfigLayer = { idle: { enabled: true } };
+  const user = { default: on, providers: { a: on }, models: { "a/m": on }, profiles: { f: on }, sessions: { s: { label: "l", memoryDir: "d", overrides: on } } };
+  const project = { default: on, providers: { a: on }, models: { "a/m": on }, profiles: { f: on } };
+  const source = (config: LoadedConfig, model: ModelRef | undefined, selection = {}) => describeIdleSource(config, model, selection);
+  const full = loaded(user, project);
+  assert.equal(source(full, ref("a", "m"), { sessionId: "s", profile: "f" }), "session profile f");
+  assert.equal(source(full, ref("a", "m"), { sessionId: "s" }), "session overrides");
+  assert.equal(source(full, ref("a", "m")), "project models.a/m");
+  assert.equal(source(loaded({ default: on }, { providers: { a: on } }), ref("a", "m")), "project providers.a");
+  assert.equal(source(loaded(user, { default: on }), ref("a", "m")), "models.a/m");
+  assert.equal(source(loaded({ default: on, providers: { a: on } }, { default: on }), ref("a", "m")), "providers.a");
+  assert.equal(source(loaded({ default: on }, { default: on }), ref("a", "m")), "project default");
+  assert.equal(source(loaded({ default: on }), ref("a", "m")), undefined);
+  assert.equal(source(full, undefined), "project default");
+  assert.equal(source(loaded({ default: { summarizer: { mode: "native" } } }), ref("a", "m")), undefined);
+  assert.equal(source(loaded(), undefined), undefined);
 });
 
 check("a provider or model named like an Object member is not mistaken for an entry", () => {
   const config = loaded({ default: { due: { notice: "d" } } });
   for (const name of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
-    assert.deepEqual(layersFor(config, name, name, { sessionId: name, profile: name }).map((layer) => layer.due?.notice), ["d"]);
-    assert.equal(resolveSettings(config, name, name, 100, { sessionId: name, profile: name }).memoryDir, ".pi-memory");
+    assert.deepEqual(layersFor(config, ref(name, name), { sessionId: name, profile: name }).map((layer) => layer.due?.notice), ["d"]);
+    assert.equal(resolveSettings(config, ref(name, name), win(100), { sessionId: name, profile: name }).memoryDir, ".pi-memory");
   }
   const parsed = parseConfig('{"version":2,"providers":{"__proto__":{"due":{"notice":"own"}}}}', SOURCE, "user");
   assert.equal(parsed.ok, true);
-  if (parsed.ok) assert.deepEqual(layersFor({ user: parsed.value, project: EMPTY_CONFIG }, "__proto__", "m").map((layer) => layer.due?.notice), ["own"]);
+  if (parsed.ok) assert.deepEqual(layersFor({ user: parsed.value, project: EMPTY_CONFIG }, ref("__proto__", "m")).map((layer) => layer.due?.notice), ["own"]);
 });
 
 const word = fc.stringMatching(/^[a-z]{2,6}[0-9]$/);
@@ -584,7 +640,7 @@ const fileOf = (provider: string, model: string, default_: ConfigLayer | undefin
 
 check("property: for every field, the model beats the provider beats the default, and a field nobody sets is the shipped default", () => {
   fc.assert(fc.property(word, modelId, windowSize, maybeLayer, maybeLayer, maybeLayer, (provider, model, window, d, p, m) => {
-    const resolved = resolveSettings({ user: fileOf(provider, model, d, p, m), project: EMPTY_CONFIG }, provider, model, window);
+    const resolved = resolveSettings({ user: fileOf(provider, model, d, p, m), project: EMPTY_CONFIG }, ref(provider, model), win(window));
     for (const leaf of LEAVES) {
       const expected = firstSet(leaf, [m, p, d]) ?? leaf.fallback(window);
       assert.deepEqual(leaf.resolved(resolved), expected, leaf.name);
@@ -594,7 +650,7 @@ check("property: for every field, the model beats the provider beats the default
 
 check("property: with a project file as well, the order is user default, project default, then provider, then model, project over user", () => {
   fc.assert(fc.property(word, modelId, windowSize, fc.tuple(maybeLayer, maybeLayer, maybeLayer), fc.tuple(maybeLayer, maybeLayer, maybeLayer), (provider, model, window, user, project) => {
-    const resolved = resolveSettings({ user: fileOf(provider, model, ...user), project: fileOf(provider, model, ...project) }, provider, model, window);
+    const resolved = resolveSettings({ user: fileOf(provider, model, ...user), project: fileOf(provider, model, ...project) }, ref(provider, model), win(window));
     const [ud, up, um] = user;
     const [pd, pp, pm] = project;
     for (const leaf of LEAVES) {
@@ -606,7 +662,7 @@ check("property: with a project file as well, the order is user default, project
 
 check("property: idle is on exactly when some layer sets idle and none above it says enabled false", () => {
   fc.assert(fc.property(word, modelId, maybeLayer, maybeLayer, maybeLayer, (provider, model, d, p, m) => {
-    const resolved = resolveSettings({ user: fileOf(provider, model, d, p, m), project: EMPTY_CONFIG }, provider, model, 1000);
+    const resolved = resolveSettings({ user: fileOf(provider, model, d, p, m), project: EMPTY_CONFIG }, ref(provider, model), win(1000));
     const layers = [m, p, d];
     const explicit = layers.map((layer) => layer?.idle?.enabled).find((value) => value !== undefined);
     const configured = layers.some((layer) => layer?.idle !== undefined);
@@ -636,7 +692,7 @@ check("property: the memory directory comes from the enrolled session, else the 
       project: { ...project, ...(projectDir ? { memoryDir: projectDir } : {}) },
     };
     const enrolled = picked.sessionId === "s1" ? sessionDir : undefined;
-    assert.equal(resolveSettings(config, provider, model, 1000, picked).memoryDir, enrolled ?? projectDir ?? userDir ?? ".pi-memory");
+    assert.equal(resolveSettings(config, ref(provider, model), win(1000), picked).memoryDir, enrolled ?? projectDir ?? userDir ?? ".pi-memory");
   }));
 });
 
@@ -660,12 +716,14 @@ check("property: the resolved settings of any config pass the schema, whatever m
     windowSize,
     fc.constantFrom({}, { sessionId: "s1" }, { profile: "focused" }, { sessionId: "s1", profile: "focused" }, { sessionId: "none", profile: "none" }),
     (user, project, provider, model, window, selection) => {
-      const resolved = resolveSettings({ user, project }, provider, model, window, selection);
+      const resolved = resolveSettings({ user, project }, ref(provider, model), win(window), selection);
       assert.equal(Value.Check(ResolvedSettingsSchema, resolved), true);
+      assert.deepEqual(resolveSummarizer({ user, project }, ref(provider, model), selection), resolved.summarizer);
+      assert.deepEqual(resolveIdle({ user, project }, ref(provider, model), selection), resolved.idle);
     },
   ));
   fc.assert(fc.property(word, modelId, windowSize, (provider, model, window) => {
-    const resolved = resolveSettings(loaded(), provider, model, window);
+    const resolved = resolveSettings(loaded(), ref(provider, model), win(window));
     assert.equal(Value.Check(ResolvedSettingsSchema, resolved), true);
     assert.deepEqual(resolved.limits.hard, Math.max(1, Math.floor(0.8 * window)));
   }));
@@ -758,7 +816,7 @@ check("every object in every exported schema is closed to unknown keys", () => {
   assert.ok(exported.length >= 8, exported.map(([name]) => name).join(", "));
   assert.deepEqual(exported.flatMap(([name, schema]) => openObjects(schema, name)), []);
   assert.deepEqual(openObjects({ type: "object", properties: { inner: { type: "object", additionalProperties: false } } }, "probe"), ["probe"]);
-  const resolved = resolveSettings(loaded(), "acme", "chat", 1000);
+  const resolved = resolveSettings(loaded(), ref("acme", "chat"), win(1000));
   for (const section of ["limits", "due", "compactNow", "idle"] as const) {
     assert.equal(Value.Check(ResolvedSettingsSchema, { ...resolved, [section]: { ...resolved[section], extra: 1 } }), false, section);
   }

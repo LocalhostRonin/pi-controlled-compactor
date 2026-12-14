@@ -84,7 +84,10 @@ test("a real configured manual compact shows a TUI status only while running", a
     createExtensions: (paths) => [compactorExtension(paths)],
   });
   try {
-    await writeProfile(harness.cwd, { default: { model: `${OFFLINE_SUMMARIZER_PROVIDER_ID}/${OFFLINE_SUMMARIZER_MODEL_ID}` } });
+    await writeProfile(harness.cwd, {
+      version: 2,
+      default: { summarizer: { mode: "specified", models: [`${OFFLINE_SUMMARIZER_PROVIDER_ID}/${OFFLINE_SUMMARIZER_MODEL_ID}`] } },
+    });
     const { calls } = await bindMode(harness, "tui");
     appendConversation(harness, [
       { user: "TUI_STATUS_EARLY_TASK_FACT_".repeat(3), assistant: "TUI_STATUS_EARLY_PROGRESS_FACT_".repeat(3) },
@@ -137,7 +140,10 @@ test("noninteractive print mode runs the configured compaction without any TUI s
     createExtensions: (paths) => [compactorExtension(paths)],
   });
   try {
-    await writeProfile(harness.cwd, { default: { model: `${OFFLINE_SUMMARIZER_PROVIDER_ID}/${OFFLINE_SUMMARIZER_MODEL_ID}` } });
+    await writeProfile(harness.cwd, {
+      version: 2,
+      default: { summarizer: { mode: "specified", models: [`${OFFLINE_SUMMARIZER_PROVIDER_ID}/${OFFLINE_SUMMARIZER_MODEL_ID}`] } },
+    });
     const { calls } = await bindMode(harness, "print");
     appendConversation(harness, [
       { user: "PRINT_MODE_STATUS_MUST_STAY_SILENT_".repeat(3), assistant: "old answer" },
@@ -161,7 +167,7 @@ test("a fail-closed configured failure clears the status without a success notic
     createExtensions: (paths) => [compactorExtension(paths)],
   });
   try {
-    await writeProfile(harness.cwd, { default: { prompt: "summarize {{conversation}}" } });
+    await writeProfile(harness.cwd, { version: 2, default: { summarizer: { mode: "same-model", prompt: "summarize {{conversation}}" } } });
     const { calls } = await bindMode(harness, "tui");
     appendConversation(harness, [
       { user: "FAIL_CLOSED_STATUS_TASK_FACT_".repeat(3), assistant: "old answer" },

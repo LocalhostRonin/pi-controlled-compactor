@@ -20,7 +20,7 @@ const PROBE_FILE = "src/probe.ts";
 const OTHER_EXTENSION_PROBE_FILES = ["src/probe.mts", "src/probe.cts", "src/probe.tsx"];
 
 // A real file of each layer: typed lint serves an on-disk file from the repo's own project, so these do not count against the default project's 8.
-const CORE_FILE = "src/core/config.ts";
+const CORE_FILE = "src/core/config-resolve.ts";
 const STORE_FILE = "src/store/config-files.ts";
 const PI_FILE = "src/pi/summary-adapter.ts";
 const ROOT_FILE = "src/index.ts";
@@ -524,6 +524,26 @@ describe("repo lint rules", () => {
     expect(ruleIds(await lint(template("number")))).toEqual([]);
   });
 
+  it("refuses an assertion that claims more than the compiler knows, in src and not in tests", { timeout: LINT_TIMEOUT_MS }, async () => {
+    const rule = "@typescript-eslint/no-unsafe-type-assertion";
+    const header = 'import type { ContextWindow } from "./core/config-resolve.ts";\n';
+    const unsafe = [
+      'export const fromAny = JSON.parse("1") as number;\n',
+      "export const brand = (tokens: number): ContextWindow => tokens as ContextWindow;\n",
+      "export const narrow = (value: string | number): string => value as string;\n",
+      "export const record = (value: object): Record<string, string> => value as Record<string, string>;\n",
+    ];
+    for (const code of unsafe) expect(ruleIds(await lint(header + code)), code).toContain(rule);
+    for (const code of unsafe) expect(ruleIds(await lint(header + code, "tests/probe.test.ts")), code).not.toContain(rule);
+
+    const safe = [
+      'export const frozen = ["a", "b"] as const;\n',
+      "export const widened = (value: string): string | undefined => value as string | undefined;\n",
+      "export const opaque = (value: string): unknown => value as unknown;\n",
+    ];
+    for (const code of safe) expect(ruleIds(await lint(header + code)), code).not.toContain(rule);
+  });
+
   it("applies the src rules to every TypeScript extension under src", { timeout: LINT_TIMEOUT_MS }, async () => {
     const code = "// note\nexport function arm(): void {\n  setTimeout(() => undefined, 1);\n}\n";
     for (const filePath of OTHER_EXTENSION_PROBE_FILES) {
@@ -583,7 +603,7 @@ describe("repo lint rules", () => {
       await expectBanned(`import { x } from "${target}";\nexport const y = x;\n`, CORE_FILE, LAYER_RULE, "src/core/ may import only src/core/");
       await expectBanned(`export { x } from "${target}";\n`, CORE_FILE, LAYER_RULE, "src/core/ may import only src/core/");
     }
-    await expectClear('import { isObject } from "./config.ts";\nexport const y = isObject;\n', CORE_FILE);
+    await expectClear('import { isRecord } from "./config-parse.ts";\nexport const y = isRecord;\n', CORE_FILE);
   });
 
   it("keeps node modules out of src/core, bare or prefixed", { timeout: LINT_TIMEOUT_MS }, async () => {
@@ -594,7 +614,7 @@ describe("repo lint rules", () => {
 
   it("lets src/store import src/core, its own files, node:fs, node:fs/promises and node:path, and nothing else", { timeout: LINT_TIMEOUT_MS }, async () => {
     const allowed = [
-      'import { isObject } from "../core/config.ts";\nexport const y = isObject;\n',
+      'import { isRecord } from "../core/config-parse.ts";\nexport const y = isRecord;\n',
       'import { constants } from "node:fs";\nexport const y = constants;\n',
       'import { readFile } from "node:fs/promises";\nexport const y = readFile;\n',
       'import { join } from "node:path";\nexport const y = join;\n',
@@ -880,7 +900,7 @@ describe("repo lint rules", () => {
   });
 
   it("lets src/index.ts re-export from the adapter and ./core and import nothing else", { timeout: LINT_TIMEOUT_MS }, async () => {
-    await expectClear('export { default } from "./pi/extension.ts";\nexport type { CompactProfile } from "./core/config.ts";\n', ROOT_FILE);
+    await expectClear('export { default } from "./pi/extension.ts";\nexport type { ConfigFile } from "./core/config-schema.ts";\n', ROOT_FILE);
     for (const code of [
       'export * from "./pi/diagnostic.ts";\n',
       'export * from "./other.ts";\n',
@@ -913,10 +933,10 @@ describe("repo lint rules", () => {
     await expectClear(
       [
         'import { getAgentDir } from "@earendil-works/pi-coding-agent";',
-        'import { isObject } from "../core/config.ts";',
-        'import { loadProfileConfig } from "../store/config-files.ts";',
+        'import { isRecord } from "../core/config-parse.ts";',
+        'import { loadConfig } from "../store/config-files.ts";',
         'import { reportConfiguredFailure } from "./diagnostic.ts";',
-        "export const y = [getAgentDir, isObject, loadProfileConfig, reportConfiguredFailure];",
+        "export const y = [getAgentDir, isRecord, loadConfig, reportConfiguredFailure];",
         "",
       ].join("\n"),
       ADAPTER_FILE,
@@ -932,10 +952,10 @@ describe("repo lint rules", () => {
     await expectClear(
       [
         'import { uuidv7 } from "@earendil-works/pi-ai";',
-        'import { isObject } from "../core/config.ts";',
-        'import { loadProfileConfig } from "../store/config-files.ts";',
+        'import { isRecord } from "../core/config-parse.ts";',
+        'import { loadConfig } from "../store/config-files.ts";',
         'import { x } from "./other.ts";',
-        "export const y = [uuidv7, isObject, loadProfileConfig, x];",
+        "export const y = [uuidv7, isRecord, loadConfig, x];",
         "",
       ].join("\n"),
       PI_FILE,

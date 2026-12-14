@@ -5,6 +5,7 @@ import test from "node:test";
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { registerControlledCompactor } from "../src/index.ts";
 import { readContextWindow } from "../src/pi/model-window.ts";
+import { knownTokens } from "./model-window.checks.ts";
 import {
   appendConversation,
   createOfflineCompactionHarness,
@@ -40,7 +41,7 @@ test("a chat model that reports a context window of 0, as pi's virtual models do
   try {
     assert.equal(harness.session.model?.contextWindow, 0);
     assert.deepEqual(readContextWindow(harness.session.model), { kind: "unknown" });
-    assert.deepEqual(readContextWindow(harness.summarizerModel), { kind: "known", window: 32_000 });
+    assert.equal(knownTokens(readContextWindow(harness.summarizerModel)), 32_000);
   } finally {
     await harness.close();
   }

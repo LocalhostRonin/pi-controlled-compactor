@@ -7,7 +7,6 @@ import layerImports from './lint/layer-imports.mjs'
 import noStackedDocBlocks from './lint/no-stacked-doc-blocks.mjs'
 import noUnlistedComments from './lint/no-unlisted-comments.mjs'
 import piImports from './lint/pi-imports.mjs'
-import windowBrand from './lint/window-brand.mjs'
 import { PI_ALLOWED_IMPORTS, PI_PACKAGE_DECLARED_UNDER, PI_REGISTRARS, PI_REGISTRARS_DECLARED_UNDER } from './lint/pi-surface.mjs'
 
 const timerMessage = 'Timers live only in the idle scheduler, src/pi/idle-compact.ts. Do not time or defer your way out of an ordering race: fix the ordering itself (await the thing, or hand it over explicitly).'
@@ -24,8 +23,6 @@ const compactionMessage = `Only ${adapter}, the adapter, calls pi's compact memb
 const redeclaredCompactMessage = `Do not re-declare pi's compaction trigger: a member named compact outside ${adapter} is a second way to compact. Take the capability the adapter builds as a parameter and name it for what it does.`
 const registrarMessage = `Only ${adapter}, the adapter, registers with pi (${PI_REGISTRARS.join(', ')}): each hands pi's raw context to a callback. Take the port the adapter builds from it instead.`
 const piImportMessage = `Outside ${adapter}, import from @earendil-works/* only the names listed in lint/pi-surface.mjs; none of them carries pi's raw context. Take a port from the adapter instead.`
-const windowProducer = 'src/pi/model-window.ts'
-const windowBrandMessage = `The ContextWindow brand is made only by ${windowProducer} (readContextWindow): a type predicate, an assertion signature or a generic predicate called with it makes the brand out of any number. Take a ContextWindow as a parameter, or call readContextWindow on the pi model.`
 const processMessage = 'process is read only under src/store/: passing the object around reaches members the member bans cannot see (process.report, process.loadEnvFile). Take the value you need as a parameter.'
 
 const bannedGlobals = [
@@ -115,7 +112,7 @@ const globalBans = ({ banProcess = true } = {}) => ['error',
   ...banProcess ? [{ name: 'process', message: processMessage }] : [],
 ]
 
-const local = { rules: { 'banned-members': bannedMembers, 'layer-imports': layerImports, 'no-unlisted-comments': noUnlistedComments, 'no-stacked-doc-blocks': noStackedDocBlocks, 'pi-imports': piImports, 'window-brand': windowBrand } }
+const local = { rules: { 'banned-members': bannedMembers, 'layer-imports': layerImports, 'no-unlisted-comments': noUnlistedComments, 'no-stacked-doc-blocks': noStackedDocBlocks, 'pi-imports': piImports } }
 
 const unusedVars = ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_', caughtErrorsIgnorePattern: '^_' }]
 
@@ -135,7 +132,6 @@ export default defineConfig(
       'local/layer-imports': 'error',
       'local/banned-members': memberBans(),
       'local/pi-imports': ['error', { allowed: PI_ALLOWED_IMPORTS, message: piImportMessage, except: [adapter] }],
-      'local/window-brand': ['error', { symbol: 'windowBrand', declaredUnder: '/src/core/config-resolve.ts', message: windowBrandMessage, except: [windowProducer] }],
       'no-restricted-globals': globalBans(),
       'local/no-unlisted-comments': ['error', { allowlist: commentAllowlist }],
       eqeqeq: 'error',

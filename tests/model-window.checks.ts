@@ -4,6 +4,8 @@
  */
 
 import assert from "node:assert/strict";
+import { ContextWindow } from "../src/core/context-window.ts";
+import type { WindowReading } from "../src/core/context-window.ts";
 import { readContextWindow } from "../src/pi/model-window.ts";
 
 export interface Check {
@@ -11,20 +13,24 @@ export interface Check {
   run(): void;
 }
 
+export function knownTokens(reading: WindowReading): number | undefined {
+  return reading.kind === "known" ? ContextWindow.tokensOf(reading.window) : undefined;
+}
+
 export const checks: readonly Check[] = [
   {
     name: "a positive whole number of tokens is a known context window",
     run() {
       for (const tokens of [1, 8192, 128_000, 1_000_000, Number.MAX_SAFE_INTEGER]) {
-        assert.deepEqual(readContextWindow({ contextWindow: tokens }), { kind: "known", window: tokens });
+        assert.equal(knownTokens(readContextWindow({ contextWindow: tokens })), tokens);
       }
     },
   },
   {
     name: "a fraction of a token is rounded down, so a window below one token stays unknown",
     run() {
-      assert.deepEqual(readContextWindow({ contextWindow: 128_000.7 }), { kind: "known", window: 128_000 });
-      assert.deepEqual(readContextWindow({ contextWindow: 1.5 }), { kind: "known", window: 1 });
+      assert.equal(knownTokens(readContextWindow({ contextWindow: 128_000.7 })), 128_000);
+      assert.equal(knownTokens(readContextWindow({ contextWindow: 1.5 })), 1);
       assert.deepEqual(readContextWindow({ contextWindow: 0.5 }), { kind: "unknown" });
     },
   },
@@ -41,6 +47,23 @@ export const checks: readonly Check[] = [
     run() {
       assert.deepEqual(readContextWindow(undefined), { kind: "unknown" });
       assert.deepEqual(readContextWindow({} as { contextWindow: number }), { kind: "unknown" });
+    },
+  },
+  {
+    name: "a window reported as anything but a number is unknown",
+    run() {
+      for (const reported of ["128000", null, true, {}, [128_000], 128_000n]) {
+        assert.deepEqual(ContextWindow.read(reported), { kind: "unknown" }, String(reported));
+      }
+    },
+  },
+  {
+    name: "a value that read did not make is refused when its tokens are read",
+    run() {
+      const forgeries: unknown[] = [5, 0, "5", {}, { tokens: 5 }, [5], null, undefined, Object.create(ContextWindow.prototype)];
+      for (const forged of forgeries) {
+        assert.throws(() => ContextWindow.tokensOf(forged as ContextWindow), TypeError, String(forged));
+      }
     },
   },
 ];

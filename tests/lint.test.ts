@@ -144,104 +144,14 @@ const TIMER_MESSAGE = "Timers live only in the idle scheduler, src/pi/idle-compa
 const LOADER_MESSAGE = "Imports are static: loading a module by name";
 const FILE_MESSAGE = "Files are read and written only under src/store/.";
 const MAPPED_MESSAGE = "A mapped type with an as clause renames members";
-const WINDOW_RULE = "local/window-brand";
-const WINDOW_MESSAGE = "The ContextWindow brand is made only by src/pi/model-window.ts";
-const WINDOW_PRODUCER_FILE = "src/pi/model-window.ts";
+const WINDOW_IMPORT = 'import type { ContextWindow } from "./core/context-window.ts";\n';
 
-// The import line of a src fixture, written relative to the fixture's own directory.
-function windowImport(filePath: string, alias?: string): string {
-  const specifier = posix.relative(posix.dirname(filePath), "src/core/config-resolve.ts");
-  const named = alias === undefined ? "ContextWindow" : `ContextWindow as ${alias}`;
-  return `import type { ${named} } from ${JSON.stringify(specifier.startsWith(".") ? specifier : `./${specifier}`)};\n`;
-}
-
-interface WindowForgery {
-  title: string;
-  code: string;
-  alias?: string;
-}
-
-// Every way found to make a ContextWindow out of a plain number without a cast: the type checker trusts a predicate or an assertion signature. The generic forms take number | T, since no-unnecessary-type-parameters already refuses a T used once.
-const WINDOW_FORGERIES: WindowForgery[] = [
-  { title: "a type predicate", code: "export const forge = (tokens: number): tokens is ContextWindow => tokens > 0;\n" },
-  {
-    title: "an assertion signature",
-    code: 'export function forge(tokens: number): asserts tokens is ContextWindow {\n  if (tokens < 1) throw new Error("no");\n}\n',
-  },
-  {
-    title: "a predicate on the brand or undefined",
-    code: "export const forge = (tokens: number | undefined): tokens is ContextWindow | undefined => tokens !== 0;\n",
-  },
-  {
-    title: "a predicate through a local alias",
-    code: "type Window = ContextWindow;\nexport const forge = (tokens: number): tokens is Window => tokens > 0;\n",
-  },
-  {
-    title: "a predicate through a renamed import",
-    alias: "Brand",
-    code: "export const forge = (tokens: number): tokens is Brand => tokens > 0;\n",
-  },
-  {
-    title: "a predicate inline in a callback",
-    code: "export const forged = [1, 2].filter((tokens): tokens is ContextWindow => tokens > 0);\n",
-  },
-  { title: "a function type with a predicate", code: "export type Forge = (tokens: number) => tokens is ContextWindow;\n" },
-  {
-    title: "a generic predicate called with the brand",
-    code: [
-      "const guard = <T>(value: number | T): value is T => value !== undefined;",
-      "export const forged = (tokens: number): ContextWindow | undefined => (guard<ContextWindow>(tokens) ? tokens : undefined);",
-      "",
-    ].join("\n"),
-  },
-  {
-    title: "a generic assertion function called with the brand",
-    code: [
-      "function check<T>(_value: number | T): asserts _value is T {}",
-      "export const forged = (tokens: number): ContextWindow => {",
-      "  check<ContextWindow>(tokens);",
-      "  return tokens;",
-      "};",
-      "",
-    ].join("\n"),
-  },
-  {
-    title: "a generic predicate instantiated with the brand and passed on",
-    code: [
-      "const guard = <T>(value: number | T): value is T => value !== undefined;",
-      "export const forged = [1, 2].filter(guard<ContextWindow>);",
-      "",
-    ].join("\n"),
-  },
-];
-
+// The forgeries of a ContextWindow that the type checker accepts (tests/context-window-forge.test.ts holds the ones it refuses): each takes its value from an unknown or any, which the strict type-checked rules refuse in src.
 const WINDOW_CASTS: Array<[string, string]> = [
-  ["@typescript-eslint/no-unsafe-type-assertion", "export const forge = (tokens: number): ContextWindow => tokens as ContextWindow;\n"],
   ["@typescript-eslint/no-unsafe-type-assertion", "export const forge = (tokens: number): ContextWindow => tokens as unknown as ContextWindow;\n"],
-  ["@typescript-eslint/no-unsafe-type-assertion", "export const forge = (tokens: number): ContextWindow => <ContextWindow>tokens;\n"],
-  ["@typescript-eslint/no-unsafe-return", 'export const forge = (tokens: number): ContextWindow => JSON.parse(String(tokens));\n'],
-];
-
-// What the brand is for: take it as a parameter, count it, narrow a value that already has it, and keep using predicates for other types.
-const WINDOW_LEGITIMATE_USES = [
-  "export const double = (window: ContextWindow): number => window * 2;\n",
-  "export const count = (windows: readonly ContextWindow[]): number => windows.length;\n",
-  'export const isText = (value: unknown): value is string => typeof value === "string";\n',
-  [
-    "const present = <T>(value: T | undefined): value is T => value !== undefined;",
-    "export const defined = (values: Array<number | undefined>): number[] => values.filter(present);",
-    "",
-  ].join("\n"),
-  [
-    "const present = <T>(value: T | undefined): value is T => value !== undefined;",
-    "export const keep = (window: ContextWindow | undefined): ContextWindow | undefined => (present(window) ? window : undefined);",
-    "",
-  ].join("\n"),
-  [
-    "const present = <T>(value: T | undefined): value is T => value !== undefined;",
-    "export const keepOne = (window: ContextWindow | undefined): ContextWindow | undefined => (present<ContextWindow>(window) ? window : undefined);",
-    "",
-  ].join("\n"),
+  ["@typescript-eslint/no-unsafe-return", "export const forge = (tokens: number): ContextWindow => JSON.parse(String(tokens));\n"],
+  ["@typescript-eslint/no-unsafe-assignment", "export const forge = (tokens: number): ContextWindow => {\n  const window: ContextWindow = JSON.parse(String(tokens));\n  return window;\n};\n"],
+  ["@typescript-eslint/no-unsafe-return", "export const forge = (): ContextWindow => Object.create(null);\n"],
 ];
 
 const COMPACTION_HEADER = [
@@ -625,10 +535,10 @@ describe("repo lint rules", () => {
 
   it("refuses an assertion that claims more than the compiler knows, in src and not in tests", { timeout: LINT_TIMEOUT_MS }, async () => {
     const rule = "@typescript-eslint/no-unsafe-type-assertion";
-    const header = 'import type { ContextWindow } from "./core/config-resolve.ts";\n';
+    const header = WINDOW_IMPORT;
     const unsafe = [
       'export const fromAny = JSON.parse("1") as number;\n',
-      "export const brand = (tokens: number): ContextWindow => tokens as ContextWindow;\n",
+      "export const brand = (tokens: number): ContextWindow => tokens as unknown as ContextWindow;\n",
       "export const narrow = (value: string | number): string => value as string;\n",
       "export const record = (value: object): Record<string, string> => value as Record<string, string>;\n",
     ];
@@ -643,38 +553,9 @@ describe("repo lint rules", () => {
     for (const code of safe) expect(ruleIds(await lint(header + code)), code).not.toContain(rule);
   });
 
-  it("refuses every way to forge a ContextWindow outside src/pi/model-window.ts", { timeout: 4 * LINT_TIMEOUT_MS }, async () => {
-    const failures: string[] = [];
-    for (const filePath of [PROBE_FILE, PI_FILE, STORE_FILE]) {
-      for (const { title, code, alias } of WINDOW_FORGERIES) {
-        const messages = await lint(windowImport(filePath, alias) + code, filePath);
-        if (!messages.some((message) => message.ruleId === WINDOW_RULE && message.message.includes(WINDOW_MESSAGE))) {
-          failures.push(`${filePath}: ${title}  ->  ${JSON.stringify(messages.map((message) => [message.ruleId, message.message]))}`);
-        }
-      }
-    }
-    expect(failures).toEqual([]);
-  });
-
   it("keeps the casts to a ContextWindow refused", { timeout: LINT_TIMEOUT_MS }, async () => {
     for (const [rule, code] of WINDOW_CASTS) {
-      expect(ruleIds(await lint(windowImport(PROBE_FILE) + code)), code).toContain(rule);
-    }
-  });
-
-  it("lets src/pi/model-window.ts make the ContextWindow brand", { timeout: 2 * LINT_TIMEOUT_MS }, async () => {
-    const source = readFileSync(resolve(root, WINDOW_PRODUCER_FILE), "utf8");
-    expect(ruleIds(await lint(source, WINDOW_PRODUCER_FILE))).toEqual([]);
-    for (const { title, code, alias } of WINDOW_FORGERIES) {
-      const messages = await lint(windowImport(WINDOW_PRODUCER_FILE, alias) + code, WINDOW_PRODUCER_FILE);
-      expect(messages.filter((message) => message.ruleId === WINDOW_RULE), title).toEqual([]);
-    }
-  });
-
-  it("leaves the legitimate uses of a ContextWindow alone", { timeout: 2 * LINT_TIMEOUT_MS }, async () => {
-    for (const code of WINDOW_LEGITIMATE_USES) {
-      const messages = await lint(windowImport(PROBE_FILE) + code);
-      expect(messages.filter((message) => message.ruleId === WINDOW_RULE), code).toEqual([]);
+      expect(ruleIds(await lint(WINDOW_IMPORT + code)), code).toContain(rule);
     }
   });
 

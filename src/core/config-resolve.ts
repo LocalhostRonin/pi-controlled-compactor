@@ -1,9 +1,6 @@
 import { CONFIG_VERSION, DEFAULT_SETTINGS } from "./config-schema.ts";
 import type { ConfigFile, ConfigLayer, ProjectConfigFile, ResolvedSettings, SessionEntry, Summarizer } from "./config-schema.ts";
-
-declare const windowBrand: unique symbol;
-
-export type ContextWindow = number & { readonly [windowBrand]: true };
+import { ContextWindow } from "./context-window.ts";
 
 export type ResolvedIdle = ResolvedSettings["idle"];
 
@@ -34,7 +31,7 @@ const present = <T>(value: T | undefined): value is T => value !== undefined;
 const own = <T>(map: Readonly<Record<string, T>> | undefined, key: string): T | undefined =>
   map !== undefined && Object.hasOwn(map, key) ? map[key] : undefined;
 
-const fractionOf = (fraction: number, window: ContextWindow): number => Math.max(1, Math.floor(fraction * window));
+const fractionOf = (fraction: number, window: ContextWindow): number => Math.max(1, Math.floor(fraction * ContextWindow.tokensOf(window)));
 
 const sessionOf = (config: LoadedConfig, selection: Selection): SessionEntry | undefined =>
   selection.sessionId === undefined ? undefined : own(config.user.sessions, selection.sessionId);

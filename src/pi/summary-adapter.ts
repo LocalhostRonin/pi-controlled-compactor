@@ -7,6 +7,7 @@ import type {
   SessionBeforeCompactEvent,
 } from "@earendil-works/pi-coding-agent";
 import type { ThinkingLevel as ConfigThinkingLevel } from "../core/config-schema.ts";
+import { ContextWindow } from "../core/context-window.ts";
 import {
   appendFileTags,
   CompactInputBudgetError,
@@ -122,7 +123,7 @@ function assertNativeModelBudget(request: CustomSummaryRequest): void {
   );
   const check = (label: string, messages: typeof preparation.messagesToSummarize, outputTokens: number, extraChars: number) => {
     const inputChars = serializeConversation(convertToLlm(messages)).length + extraChars;
-    const inputBudget = Math.floor((reading.window - outputTokens) * 3 - 4096);
+    const inputBudget = Math.floor((ContextWindow.tokensOf(reading.window) - outputTokens) * 3 - 4096);
     if (inputChars > inputBudget) {
       throw new CompactInputBudgetError(
         `Pi-prompt ${label} estimate is ${inputChars} characters; model input budget is ${Math.max(0, inputBudget)}. Chunking is unavailable.`,
@@ -222,7 +223,7 @@ export const promptSummaryAdapter: CompactSummaryAdapter = {
     if (maxTokens <= 0) throw new Error("Compact replacement prompt has no output-token budget");
     const reading = readContextWindow(model);
     if (reading.kind === "unknown") throw new Error("Compact replacement prompt model has an invalid context window");
-    const maxInputChars = Math.max(0, (reading.window - maxTokens) * 3 - SUMMARY_SYSTEM_PROMPT.length);
+    const maxInputChars = Math.max(0, (ContextWindow.tokensOf(reading.window) - maxTokens) * 3 - SUMMARY_SYSTEM_PROMPT.length);
     if (prompt.length > maxInputChars) {
       throw new CompactInputBudgetError(`Compact replacement request is ${prompt.length} characters; model input budget is ${maxInputChars}`);
     }

@@ -10,7 +10,7 @@ import { Value } from "typebox/value";
 import { checkConfig, CONFIG_SHAPE_CHANGED, parseConfig } from "../src/core/config-parse.ts";
 import type { ConfigIssue, ConfigScope } from "../src/core/config-parse.ts";
 import { describeIdleSource, EMPTY_CONFIG, hasProfile, layersFor, resolveIdle, resolveSettings, resolveSummarizer } from "../src/core/config-resolve.ts";
-import type { ContextWindow, LoadedConfig, ModelRef } from "../src/core/config-resolve.ts";
+import type { LoadedConfig, ModelRef } from "../src/core/config-resolve.ts";
 import * as schemaModule from "../src/core/config-schema.ts";
 import {
   ConfigFileSchema,
@@ -20,6 +20,7 @@ import {
   THINKING_LEVELS,
 } from "../src/core/config-schema.ts";
 import type { ConfigFile, ConfigLayer, ProjectConfigFile, ResolvedSettings, Summarizer } from "../src/core/config-schema.ts";
+import type { ContextWindow } from "../src/core/context-window.ts";
 import { readContextWindow } from "../src/pi/model-window.ts";
 
 export interface Check {
@@ -416,6 +417,11 @@ check("with nothing configured every setting is the shipped default, scaled to t
   const small = resolveSettings(loaded(), ref("acme", "chat-large"), win(3));
   assert.deepEqual([small.limits.hard, small.compactNow.minContext], [2, 1]);
   assert.deepEqual(resolveSettings(loaded(), ref("acme", "chat-large"), win(1_000_000)).limits.hard, 800_000);
+});
+
+check("a window that readContextWindow did not make is refused when the default limits need it", () => {
+  const forged = 200_000 as unknown as ContextWindow;
+  assert.throws(() => resolveSettings(loaded(), ref("acme", "chat-large"), forged), TypeError);
 });
 
 check("the model beats the provider and the provider beats the default, field by field", () => {

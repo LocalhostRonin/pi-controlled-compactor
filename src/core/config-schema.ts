@@ -81,7 +81,6 @@ const layerSchema = <Summarizer extends TSchema>(summarizer: Summarizer) =>
       due: Type.Optional(DueSchema),
       compactNow: Type.Optional(CompactNowSchema),
       idle: Type.Optional(IdleSchema),
-      memoryDir: Type.Optional(NonEmptySchema),
     },
     strict,
   );
@@ -92,13 +91,14 @@ const sessionEntrySchema = <Summarizer extends TSchema>(summarizer: Summarizer) 
       label: NonEmptySchema,
       memoryDir: NonEmptySchema,
       overrides: Type.Optional(layerSchema(summarizer)),
-      replacedBy: Type.Optional(Type.String()),
+      replacedBy: Type.Optional(Type.String({ pattern: PATTERNS.sessionId })),
     },
     strict,
   );
 
 const sharedFileProperties = <Summarizer extends TSchema>(summarizer: Summarizer) => ({
   version: Type.Literal(CONFIG_VERSION),
+  memoryDir: Type.Optional(NonEmptySchema),
   default: Type.Optional(layerSchema(summarizer)),
   providers: Type.Optional(Type.Record(Type.String({ pattern: PATTERNS.provider }), layerSchema(summarizer), strict)),
   models: Type.Optional(Type.Record(Type.String({ pattern: PATTERNS.model }), layerSchema(summarizer), strict)),
@@ -127,10 +127,10 @@ export const ProjectConfigFileShapeSchema = projectFileSchema(Type.Any());
 export const ResolvedSettingsSchema = Type.Object(
   {
     summarizer: SummarizerSchema,
-    limits: Type.Required(LimitsSchema),
-    due: Type.Required(DueSchema),
-    compactNow: Type.Required(CompactNowSchema),
-    idle: Type.Required(IdleSchema),
+    limits: Type.Required(LimitsSchema, strict),
+    due: Type.Required(DueSchema, strict),
+    compactNow: Type.Required(CompactNowSchema, strict),
+    idle: Type.Required(IdleSchema, strict),
     memoryDir: NonEmptySchema,
   },
   strict,
@@ -141,6 +141,7 @@ export type Summarizer = Static<typeof SummarizerSchema>;
 export type ConfigLayer = Static<typeof ConfigLayerSchema>;
 export type SessionEntry = Static<typeof SessionEntrySchema>;
 export type ConfigFile = Static<typeof ConfigFileSchema>;
+export type ProjectConfigFile = Static<typeof ProjectConfigFileSchema>;
 export type ResolvedSettings = Static<typeof ResolvedSettingsSchema>;
 
 export const DEFAULT_SETTINGS = {

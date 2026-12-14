@@ -1,3 +1,5 @@
+import { Type } from "typebox";
+import type { TSchema } from "typebox";
 import { Value } from "typebox/value";
 import {
   ConfigFileSchema,
@@ -9,7 +11,7 @@ import {
   PROMPT_PLACEHOLDERS,
   SummarizerSchema,
 } from "./config-schema.ts";
-import type { ConfigFile } from "./config-schema.ts";
+import type { ConfigFile, ProjectConfigFile } from "./config-schema.ts";
 
 export type ConfigScope = "user" | "project";
 
@@ -18,7 +20,7 @@ export interface ConfigIssue {
   message: string;
 }
 
-export type ConfigParseResult = { ok: true; value: ConfigFile } | { ok: false; errors: readonly ConfigIssue[] };
+export type ConfigParseResult<File = ConfigFile> = { ok: true; value: File } | { ok: false; errors: readonly ConfigIssue[] };
 
 type ValidationError = ReturnType<typeof Value.Errors>[number];
 
@@ -30,15 +32,18 @@ const placeholders = (names: readonly string[]): string => {
   return `${written.slice(0, -1).join(", ")} or ${written[written.length - 1]}`;
 };
 
+const SESSION_ID_PHRASE = "a pi session id of letters, digits, dot, underscore and hyphen";
+
 const MAP_KEY_PHRASES: Readonly<Record<string, string>> = {
   models: "an exact provider/modelId key",
   providers: "a provider id without a slash or space",
   profiles: "a profile name of letters, digits, dot, underscore and hyphen, other than native or reset",
-  sessions: "a pi session id of letters, digits, dot, underscore and hyphen",
+  sessions: SESSION_ID_PHRASE,
 };
 
 const PATTERN_PHRASES: Readonly<Record<string, string>> = {
   [PATTERNS.model]: "an exact provider/modelId string",
+  [PATTERNS.sessionId]: SESSION_ID_PHRASE,
   [PATTERNS.nonEmpty]: "a non-empty string",
   [PATTERNS.prompt]: `a non-empty string whose placeholders are only ${placeholders(PROMPT_PLACEHOLDERS)}`,
   [PATTERNS.notice]: `a non-empty string whose placeholders are only ${placeholders(NOTICE_PLACEHOLDERS)}`,
@@ -46,26 +51,54 @@ const PATTERN_PHRASES: Readonly<Record<string, string>> = {
 
 const MODES = SummarizerSchema.anyOf.map((branch) => branch.properties.mode.const);
 
+const CAP_PROBE_SCHEMA = Type.Array(Type.Null());
+const CAP_PROBE_VALUE: readonly number[] = Array.from({ length: 64 }, () => 0);
+
+const typeboxErrorCap = (): number => Value.Errors(CAP_PROBE_SCHEMA, CAP_PROBE_VALUE).length;
+
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
 const withPath = (source: string, path: readonly string[]): string => [source, ...path].join(".");
 
-function locate(pointer: string, root: unknown): { path: string[]; node: unknown } {
-  const path: string[] = [];
-  let rest = pointer;
-  let node = root;
-  while (rest !== "") {
-    const children: Array<[string, unknown]> = typeof node === "object" && node !== null ? Object.entries(node) : [];
-    const match = children
-      .filter(([key]) => rest === `/${key}` || rest.startsWith(`/${key}/`))
-      .sort(([a], [b]) => b.length - a.length)
-      .at(0);
-    const [key, child] = match ?? [rest.slice(1).split("/")[0], undefined];
-    path.push(key);
-    rest = rest.slice(key.length + 1);
-    node = child;
+interface Located {
+  pointer: string;
+  schemaPath: string;
+  path: readonly string[];
+}
+
+type Site = { kind: "node"; at: Located } | { kind: "extra"; path: readonly string[]; key: string };
+
+interface Report {
+  issues: ConfigIssue[];
+  capped: boolean;
+}
+
+function childSchema(schema: TSchema, key: string): { schema: TSchema; step: string } | undefined {
+  if (Type.IsObject(schema)) return Object.hasOwn(schema.properties, key) ? { schema: schema.properties[key], step: `/properties/${key}` } : undefined;
+  if (!Type.IsRecord(schema)) return undefined;
+  const pattern = Type.RecordPattern(schema);
+  return new RegExp(pattern, "u").test(key) ? { schema: Type.RecordValue(schema), step: `/patternProperties/${pattern}` } : undefined;
+}
+
+const isClosed = (schema: TSchema): boolean => "additionalProperties" in schema && schema.additionalProperties === false;
+
+function sitesOf(schema: TSchema, value: unknown, at: Located): Site[] {
+  const here: Site = { kind: "node", at };
+  if (Type.IsArray(schema) && Array.isArray(value)) {
+    const items = value.flatMap((item: unknown, index) =>
+      sitesOf(schema.items, item, { pointer: `${at.pointer}/${index}`, schemaPath: `${at.schemaPath}/items`, path: [...at.path, String(index)] }),
+    );
+    return [here, ...items];
   }
-  return { path, node };
+  if (!isRecord(value)) return [here];
+  const children = Object.entries(value).flatMap(([key, child]): Site[] => {
+    const next = childSchema(schema, key);
+    if (next !== undefined) {
+      return sitesOf(next.schema, child, { pointer: `${at.pointer}/${key}`, schemaPath: `${at.schemaPath}${next.step}`, path: [...at.path, key] });
+    }
+    return isClosed(schema) ? [{ kind: "extra", path: at.path, key }] : [];
+  });
+  return [here, ...children];
 }
 
 function unknownKey(path: readonly string[], key: string, source: string): ConfigIssue {
@@ -76,24 +109,31 @@ function unknownKey(path: readonly string[], key: string, source: string): Confi
   return { path, message: `${withPath(source, path)} has unknown field ${JSON.stringify(key)}${hint}` };
 }
 
-function describe(error: ValidationError, node: unknown, source: string, base: readonly string[]): ConfigIssue[] {
-  const path = [...base, ...locate(error.instancePath, node).path];
+function describe(error: ValidationError, path: readonly string[], source: string): ConfigIssue {
   const at = withPath(source, path);
-  if (error.keyword === "additionalProperties") return error.params.additionalProperties.map((key) => unknownKey(path, key, source));
-  if (error.keyword === "required" && path.length === 0) return [{ path, message: `${source} has no "version" key: ${CONFIG_SHAPE_CHANGED}` }];
-  if (error.keyword === "const") return [{ path, message: `${at} must be ${JSON.stringify(error.params.allowedValue)}` }];
-  if (error.keyword === "enum") return [{ path, message: `${at} must be one of ${error.params.allowedValues.map((value) => JSON.stringify(value)).join(", ")}` }];
-  if (error.keyword === "pattern") return [{ path, message: `${at} must be ${PATTERN_PHRASES[String(error.params.pattern)]}` }];
-  return [{ path, message: `${at} ${error.message}` }];
+  if (error.keyword === "required" && path.length === 0) return { path, message: `${source} has no "version" key: ${CONFIG_SHAPE_CHANGED}` };
+  if (error.keyword === "const") return { path, message: `${at} must be ${JSON.stringify(error.params.allowedValue)}` };
+  if (error.keyword === "enum") return { path, message: `${at} must be one of ${error.params.allowedValues.map((value) => JSON.stringify(value)).join(", ")}` };
+  if (error.keyword === "pattern") return { path, message: `${at} must be ${PATTERN_PHRASES[String(error.params.pattern)]}` };
+  return { path, message: `${at} ${error.message}` };
 }
 
 const isImpliedByConst = (error: ValidationError, all: readonly ValidationError[]): boolean =>
   error.keyword === "type" && all.some((other) => other.keyword === "const" && other.instancePath === error.instancePath);
 
-export function describeErrors(errors: readonly ValidationError[], node: unknown, source: string, base: readonly string[]): ConfigIssue[] {
-  return errors
-    .filter((error) => error.keyword !== "boolean" && !isImpliedByConst(error, errors))
-    .flatMap((error) => describe(error, node, source, base));
+const isDescribed = (error: ValidationError, all: readonly ValidationError[]): boolean =>
+  error.keyword !== "boolean" && error.keyword !== "additionalProperties" && !isImpliedByConst(error, all);
+
+function reportOf(schema: TSchema, value: unknown, source: string, base: readonly string[]): Report {
+  const errors = Value.Errors(schema, value);
+  const issues = sitesOf(schema, value, { pointer: "", schemaPath: "#", path: base }).flatMap((site): ConfigIssue[] => {
+    if (site.kind === "extra") return [unknownKey(site.path, site.key, source)];
+    const { at } = site;
+    return errors
+      .filter((error) => error.instancePath === at.pointer && error.schemaPath === at.schemaPath && isDescribed(error, errors))
+      .map((error) => describe(error, at.path, source));
+  });
+  return { issues, capped: errors.length >= typeboxErrorCap() };
 }
 
 function layerPaths(root: unknown): string[][] {
@@ -105,24 +145,30 @@ function layerPaths(root: unknown): string[][] {
   return [["default"], ...entries("providers", []), ...entries("models", []), ...entries("profiles", []), ...entries("sessions", ["overrides"])];
 }
 
-function summarizerIssues(root: unknown, source: string): ConfigIssue[] {
-  return layerPaths(root).flatMap((layer) => {
+function summarizerReports(root: unknown, source: string): Report[] {
+  return layerPaths(root).flatMap((layer): Report[] => {
     const path = [...layer, "summarizer"];
     const node = path.reduce<unknown>((current, key) => (isRecord(current) ? current[key] : undefined), root);
     if (node === undefined) return [];
     const branch = SummarizerSchema.anyOf.find((candidate) => isRecord(node) && candidate.properties.mode.const === node.mode);
     if (branch === undefined) {
       const modes = MODES.map((mode) => JSON.stringify(mode)).join(", ");
-      return [{ path, message: `${withPath(source, path)} must be an object whose "mode" is one of ${modes}` }];
+      return [{ issues: [{ path, message: `${withPath(source, path)} must be an object whose "mode" is one of ${modes}` }], capped: false }];
     }
-    return describeErrors(Value.Errors(branch, node), node, source, path);
+    return [reportOf(branch, node, source, path)];
   });
 }
 
+export function checkConfig(value: unknown, source: string, scope: "project"): ConfigParseResult<ProjectConfigFile>;
+export function checkConfig(value: unknown, source: string, scope: ConfigScope): ConfigParseResult;
 export function checkConfig(value: unknown, source: string, scope: ConfigScope): ConfigParseResult {
-  if (Value.Check(scope === "user" ? ConfigFileSchema : ProjectConfigFileSchema, value)) return { ok: true, value };
+  if (scope === "user" && Value.Check(ConfigFileSchema, value)) return { ok: true, value };
+  if (scope === "project" && Value.Check(ProjectConfigFileSchema, value)) return { ok: true, value };
   const shape = scope === "user" ? ConfigFileShapeSchema : ProjectConfigFileShapeSchema;
-  return { ok: false, errors: [...describeErrors(Value.Errors(shape, value), value, source, []), ...summarizerIssues(value, source)] };
+  const reports = [reportOf(shape, value, source, []), ...summarizerReports(value, source)];
+  const issues = reports.flatMap((report) => report.issues);
+  const more: ConfigIssue = { path: [], message: `${source} may have more errors than these; fix these first` };
+  return { ok: false, errors: reports.some((report) => report.capped) ? [...issues, more] : issues };
 }
 
 function jsonErrorLocation(text: string, error: unknown): string {
@@ -135,6 +181,8 @@ function jsonErrorLocation(text: string, error: unknown): string {
   return ` (line ${before.length}, column ${before[before.length - 1].length + 1})`;
 }
 
+export function parseConfig(text: string, source: string, scope: "project"): ConfigParseResult<ProjectConfigFile>;
+export function parseConfig(text: string, source: string, scope: ConfigScope): ConfigParseResult;
 export function parseConfig(text: string, source: string, scope: ConfigScope): ConfigParseResult {
   let raw: unknown;
   try {

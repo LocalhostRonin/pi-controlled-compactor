@@ -7,10 +7,11 @@
 import assert from "node:assert/strict";
 import * as fc from "fast-check";
 import { Value } from "typebox/value";
-import { checkConfig, CONFIG_SHAPE_CHANGED, describeErrors, parseConfig } from "../src/core/config-parse.ts";
+import { checkConfig, CONFIG_SHAPE_CHANGED, parseConfig } from "../src/core/config-parse.ts";
 import type { ConfigIssue, ConfigScope } from "../src/core/config-parse.ts";
 import { EMPTY_CONFIG, layersFor, resolveSettings } from "../src/core/config-resolve.ts";
 import type { LoadedConfig } from "../src/core/config-resolve.ts";
+import * as schemaModule from "../src/core/config-schema.ts";
 import {
   ConfigFileSchema,
   DEFAULT_SETTINGS,
@@ -18,7 +19,7 @@ import {
   ResolvedSettingsSchema,
   THINKING_LEVELS,
 } from "../src/core/config-schema.ts";
-import type { ConfigFile, ConfigLayer, ResolvedSettings, Summarizer } from "../src/core/config-schema.ts";
+import type { ConfigFile, ConfigLayer, ProjectConfigFile, ResolvedSettings, Summarizer } from "../src/core/config-schema.ts";
 
 export interface Check {
   name: string;
@@ -37,6 +38,7 @@ const SESSION_ID = "0194d2a0-7c1e-7b3a-9f10-5d2c8e1a4b60";
 
 const FULL_FILE = {
   version: 2,
+  memoryDir: ".pi-memory",
   default: {
     summarizer: {
       mode: "specified",
@@ -50,7 +52,6 @@ const FULL_FILE = {
     due: { maxTurns: 3, notice: "Save to {{memoryDir}} within {{maxTurns}} turns, then call compact_now." },
     compactNow: { minContext: 20_000 },
     idle: { enabled: true, afterIdleMinutes: 55, minContextTokens: 50_000 },
-    memoryDir: ".pi-memory",
   },
   providers: { acme: { idle: { afterIdleMinutes: 55 } } },
   models: {
@@ -90,7 +91,7 @@ const withDefault = (layer: unknown) => ({ version: 2, default: layer });
 
 const modelFile = (key: string, layer: unknown) => ({ version: 2, models: { [key]: layer } });
 
-const loaded = (user: Partial<ConfigFile> = {}, project: Partial<ConfigFile> = {}): LoadedConfig => ({
+const loaded = (user: Partial<ConfigFile> = {}, project: Partial<ProjectConfigFile> = {}): LoadedConfig => ({
   user: { ...EMPTY_CONFIG, ...user },
   project: { ...EMPTY_CONFIG, ...project },
 });
@@ -156,6 +157,7 @@ check("a config v1 file is refused with a message that says the shape changed", 
   const found = issues(v1);
   assert.deepEqual(found.map((issue) => issue.message).sort(), [
     `${SOURCE} has no "version" key: ${CONFIG_SHAPE_CHANGED}`,
+    `${SOURCE} may have more errors than these; fix these first`,
     `${SOURCE}.default has unknown field "idleCompact"`,
     `${SOURCE}.default has unknown field "model"`,
     `${SOURCE}.models.acme/chat-large has unknown field "mode"`,
@@ -244,9 +246,9 @@ check("a bad summarizer is found in every kind of layer, and the other errors of
     `${SOURCE}.providers.acme.summarizer.models.0 must be ${MODEL_PHRASE}`,
     `${SOURCE}.sessions.s1.overrides.summarizer.models.0 must be ${MODEL_PHRASE}`,
   ]);
-  assert.deepEqual(messages({ version: 2, default: { summarizer: { mode: "nope" }, memoryDir: " " } }), [
-    `${SOURCE}.default.memoryDir must be ${NON_EMPTY}`,
+  assert.deepEqual(messages({ version: 2, memoryDir: " ", default: { summarizer: { mode: "nope" } } }), [
     `${SOURCE}.default.summarizer ${MODE_MESSAGE}`,
+    `${SOURCE}.memoryDir must be ${NON_EMPTY}`,
   ]);
   assert.deepEqual(messages({ version: 2, default: [], providers: 4, sessions: { s1: 4 } }), [
     `${SOURCE}.default must be object`,
@@ -282,7 +284,8 @@ check("each bad field is refused with its path and what it may hold", () => {
     [withDefault({ due: { notice: "see {{conversation}}" } }), `${at}.due.notice must be ${NON_EMPTY} whose placeholders are only ${NOTICE_PLACEHOLDERS}`],
     [withDefault({ due: { notice: " " } }), `${at}.due.notice must be ${NON_EMPTY} whose placeholders are only ${NOTICE_PLACEHOLDERS}`],
     [withDefault({ compactNow: { minContext: 0 } }), `${at}.compactNow.minContext must be >= 1`],
-    [withDefault({ memoryDir: "  " }), `${at}.memoryDir must be ${NON_EMPTY}`],
+    [{ version: 2, memoryDir: "  " }, `${SOURCE}.memoryDir must be ${NON_EMPTY}`],
+    [{ version: 2, memoryDir: 4 }, `${SOURCE}.memoryDir must be string`],
     [withDefault([]), `${at} must be object`],
   ];
   for (const [value, message] of cases) assert.deepEqual(messages(value), [message], message);
@@ -295,6 +298,27 @@ check("a session entry needs a label and a memory directory", () => {
   assert.deepEqual(messages(sessions({ label: "x", memoryDir: "" })), [`${SOURCE}.sessions.abc.memoryDir must be ${NON_EMPTY}`]);
   assert.deepEqual(messages(sessions({ label: "x", memoryDir: "m", replacedBy: 4 })), [`${SOURCE}.sessions.abc.replacedBy must be string`]);
   assert.deepEqual(messages(sessions({ label: "x", memoryDir: "m", overrides: { limits: { hard: 0 } } })), [`${SOURCE}.sessions.abc.overrides.limits.hard must be >= 1`]);
+});
+
+check("a session that replaced another names it by a session id, and the id has the shape of a session id", () => {
+  const sessions = (replacedBy: unknown) => ({ version: 2, sessions: { abc: { label: "x", memoryDir: "m", replacedBy } } });
+  const phrase = "a pi session id of letters, digits, dot, underscore and hyphen";
+  for (const bad of ["", " ", "a b", "a/b", "-x", ".x"]) assert.deepEqual(messages(sessions(bad)), [`${SOURCE}.sessions.abc.replacedBy must be ${phrase}`], JSON.stringify(bad));
+  for (const good of [SESSION_ID, "s2", "a.b_c-d"]) assert.deepEqual(accepted(sessions(good)), sessions(good), good);
+});
+
+check("a session's memory directory has one source: no layer, profile or override may set it", () => {
+  const entry = { label: "x", memoryDir: "m" };
+  assert.deepEqual(issues({ version: 2, sessions: { abc: { ...entry, overrides: { memoryDir: "o" } } } }).map((issue) => [issue.path, issue.message]), [
+    [["sessions", "abc", "overrides"], `${SOURCE}.sessions.abc.overrides has unknown field "memoryDir"`],
+  ]);
+  const layers = [withDefault, (layer: unknown) => ({ version: 2, providers: { acme: layer } }), (layer: unknown) => modelFile("acme/chat", layer), (layer: unknown) => ({ version: 2, profiles: { focused: layer } })];
+  const where = [".default", ".providers.acme", ".models.acme/chat", ".profiles.focused"];
+  layers.forEach((build, index) => {
+    assert.deepEqual(messages(build({ memoryDir: "o" })), [`${SOURCE}${where[index]} has unknown field "memoryDir"`]);
+  });
+  assert.deepEqual(accepted({ version: 2, memoryDir: "shared/notes" }), { version: 2, memoryDir: "shared/notes" });
+  assert.deepEqual(accepted({ version: 2, memoryDir: "shared/notes" }, "project"), { version: 2, memoryDir: "shared/notes" });
 });
 
 check("the maps refuse a bad key with the key in the message, and a bad entry by its own path", () => {
@@ -312,13 +336,59 @@ check("the maps refuse a bad key with the key in the message, and a bad entry by
   assert.deepEqual(messages({ version: 2, models: [] }), [`${SOURCE}.models must be object`]);
 });
 
-check("an error whose path matches nothing in the value is still reported, with the path it names", () => {
-  const ghost = { keyword: "type", instancePath: "/ghost/deeper", schemaPath: "#/properties/ghost", params: { type: "string" }, message: "must be string" } as const;
-  assert.deepEqual(describeErrors([ghost], { version: 2 }, SOURCE, []), [{ path: ["ghost", "deeper"], message: `${SOURCE}.ghost.deeper must be string` }]);
-  const slash = { ...ghost, instancePath: "/models/a/b/limits" };
-  assert.deepEqual(describeErrors([slash], { models: { "a/b": { limits: {} } } }, SOURCE, []).map((issue) => issue.path), [["models", "a/b", "limits"]]);
-  const longest = { ...ghost, instancePath: "/models/a/b/c" };
-  assert.deepEqual(describeErrors([longest], { models: { a: {}, "a/b": {}, "a/b/c": {} } }, SOURCE, []).map((issue) => issue.path), [["models", "a/b/c"]]);
+check("an error is reported at the node it belongs to, whatever the keys look like", () => {
+  const where = (value: unknown) => issues(value).map((issue) => [issue.path, issue.message]);
+  assert.deepEqual(where({ version: 2, models: { "p/m": { limits: { bad: 1 } }, "p/m/limits": {} } }), [
+    [["models", "p/m", "limits"], `${SOURCE}.models.p/m.limits has unknown field "bad"`],
+  ]);
+  assert.deepEqual(where({ version: 2, models: { "p/m": { limits: 4 }, "p/m/limits": 4 } }), [
+    [["models", "p/m", "limits"], `${SOURCE}.models.p/m.limits must be object`],
+    [["models", "p/m/limits"], `${SOURCE}.models.p/m/limits must be object`],
+  ]);
+  assert.deepEqual(where({ version: 2, models: { "a/b": { limits: { hard: "x" } }, "a/b/limits": { limits: { hard: 0 } }, "a/b/limits/hard": {} } }), [
+    [["models", "a/b", "limits", "hard"], `${SOURCE}.models.a/b.limits.hard must be integer`],
+    [["models", "a/b/limits", "limits", "hard"], `${SOURCE}.models.a/b/limits.limits.hard must be >= 1`],
+  ]);
+  assert.deepEqual(where({ version: 2, "a/b": 1, models: { "x/y/z": { "q/r": 1 } } }), [
+    [[], `${SOURCE} has unknown field "a/b"`],
+    [["models", "x/y/z"], `${SOURCE}.models.x/y/z has unknown field "q/r"`],
+  ]);
+  assert.deepEqual(where({ version: 2, models: { "p/m": {}, "p": {} } }), [[["models", "p"], `${SOURCE}.models.p must be an exact provider/modelId key`]]);
+});
+
+check("every unknown key is named, however many there are, and a refusal never lists nothing", () => {
+  const extra = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, index) => [`k${index}`, index]));
+  const named = (count: number) => Array.from({ length: count }, (_, index) => `${SOURCE} has unknown field "k${index}"`);
+  const more = `${SOURCE} may have more errors than these; fix these first`;
+  assert.deepEqual(messages({ version: 2, ...extra(1) }), named(1));
+  assert.deepEqual(messages({ version: 2, ...extra(3) }), named(3));
+  for (const count of [7, 8, 9, 12, 40]) {
+    const found = messages({ version: 2, ...extra(count) });
+    assert.deepEqual(found.filter((message) => message !== more), named(count).sort(), `${count} unknown keys`);
+  }
+  const withSummarizer = messages({ version: 2, default: { summarizer: { mode: "nope" } }, ...extra(12) });
+  assert.deepEqual(withSummarizer.filter((message) => message !== more), [`${SOURCE}.default.summarizer ${MODE_MESSAGE}`, ...named(12)].sort());
+  const inModel = messages(modelFile("acme/chat", extra(10)));
+  assert.equal(inModel.filter((message) => message.includes("has unknown field")).length, 10);
+  const inSummarizer = messages(withDefault({ summarizer: { mode: "native", ...extra(11) } }));
+  assert.equal(inSummarizer.filter((message) => message.startsWith(`${SOURCE}.default.summarizer has unknown field`)).length, 11);
+  assert.ok(messages({ version: 2, ...extra(8), memoryDir: 1 }).includes(more));
+});
+
+check("when typebox stops listing errors, the refusal says there may be more", () => {
+  const more = `${SOURCE} may have more errors than these; fix these first`;
+  const badModels = (count: number) => ({
+    version: 2,
+    models: Object.fromEntries(Array.from({ length: count }, (_, index) => [`acme/m${index}`, { limits: { hard: 0 } }])),
+  });
+  assert.deepEqual(messages(badModels(2)), [`${SOURCE}.models.acme/m0.limits.hard must be >= 1`, `${SOURCE}.models.acme/m1.limits.hard must be >= 1`]);
+  const capped = issues(badModels(30));
+  assert.equal(capped.at(-1)?.message, more);
+  assert.deepEqual(capped.at(-1)?.path, []);
+  assert.ok(capped.length >= 2 && capped.length < 30, String(capped.length));
+  assert.equal(capped.filter((issue) => issue.message === more).length, 1);
+  const summarizers = issues({ version: 2, default: { summarizer: { mode: "specified", models: Array.from({ length: 30 }, () => "bad") } } });
+  assert.equal(summarizers.at(-1)?.message, more);
 });
 
 check("with nothing configured every setting is the shipped default, scaled to the model's window", () => {
@@ -341,27 +411,27 @@ check("with nothing configured every setting is the shipped default, scaled to t
 
 check("the model beats the provider and the provider beats the default, field by field", () => {
   const config = loaded({
-    default: { limits: { hard: 100, softGap: 10, endOfTurn: 1 }, memoryDir: "d", due: { maxTurns: 5 } },
-    providers: { acme: { limits: { hard: 200, softGap: 20 }, memoryDir: "p" } },
+    default: { limits: { hard: 100, softGap: 10, endOfTurn: 1 }, compactNow: { minContext: 11 }, due: { maxTurns: 5 } },
+    providers: { acme: { limits: { hard: 200, softGap: 20 }, compactNow: { minContext: 22 } } },
     models: { "acme/chat-large": { limits: { hard: 300 } } },
   });
   const resolved = resolveSettings(config, "acme", "chat-large", 1000);
   assert.deepEqual(resolved.limits, { hard: 300, softGap: 20, endOfTurn: 1 });
-  assert.equal(resolved.memoryDir, "p");
+  assert.equal(resolved.compactNow.minContext, 22);
   assert.equal(resolved.due.maxTurns, 5);
   const otherModel = resolveSettings(config, "acme", "chat-small", 1000);
   assert.deepEqual(otherModel.limits, { hard: 200, softGap: 20, endOfTurn: 1 });
   const otherProvider = resolveSettings(config, "other", "chat-large", 1000);
-  assert.deepEqual([otherProvider.limits.hard, otherProvider.memoryDir], [100, "d"]);
+  assert.deepEqual([otherProvider.limits.hard, otherProvider.compactNow.minContext], [100, 11]);
 });
 
 check("the project file beats the user file at the same level, and a model entry beats a default in the other file", () => {
   const config = loaded(
-    { default: { memoryDir: "user default", limits: { hard: 1, softGap: 2 } }, models: { "a/m": { limits: { hard: 3 } } } },
-    { default: { memoryDir: "project default", limits: { hard: 4, softGap: 5 } }, models: { "a/m": { limits: { softGap: 6 } } } },
+    { default: { due: { notice: "user default" }, limits: { hard: 1, softGap: 2 } }, models: { "a/m": { limits: { hard: 3 } } } },
+    { default: { due: { notice: "project default" }, limits: { hard: 4, softGap: 5 } }, models: { "a/m": { limits: { softGap: 6 } } } },
   );
   const resolved = resolveSettings(config, "a", "m", 100);
-  assert.equal(resolved.memoryDir, "project default");
+  assert.equal(resolved.due.notice, "project default");
   assert.deepEqual(resolved.limits, { hard: 3, softGap: 6, endOfTurn: 0 });
   assert.deepEqual(resolveSettings(config, "a", "z", 100).limits, { hard: 4, softGap: 5, endOfTurn: 0 });
 });
@@ -389,15 +459,15 @@ check("idle settings merge per field, and idle is on once any layer configures i
 check("a session's own overrides sit above the model entries, and a named profile above everything, project over user", () => {
   const config = loaded(
     {
-      models: { "a/m": { memoryDir: "model" } },
-      profiles: { focused: { memoryDir: "user profile", limits: { hard: 7 } } },
-      sessions: { s1: { label: "one", memoryDir: "dir", overrides: { memoryDir: "session", limits: { hard: 8 } } } },
+      models: { "a/m": { due: { notice: "model" } } },
+      profiles: { focused: { due: { notice: "user profile" }, limits: { hard: 7 } } },
+      sessions: { s1: { label: "one", memoryDir: "dir", overrides: { due: { notice: "session" }, limits: { hard: 8 } } } },
     },
-    { profiles: { focused: { memoryDir: "project profile" } } },
+    { profiles: { focused: { due: { notice: "project profile" } } } },
   );
   const pick = (selection: { sessionId?: string; profile?: string }) => {
     const resolved = resolveSettings(config, "a", "m", 100, selection);
-    return [resolved.memoryDir, resolved.limits.hard];
+    return [resolved.due.notice, resolved.limits.hard];
   };
   assert.deepEqual(pick({}), ["model", 80]);
   assert.deepEqual(pick({ sessionId: "s1" }), ["session", 8]);
@@ -405,28 +475,49 @@ check("a session's own overrides sit above the model entries, and a named profil
   assert.deepEqual(pick({ profile: "focused" }), ["project profile", 7]);
   assert.deepEqual(pick({ sessionId: "s1", profile: "focused" }), ["project profile", 7]);
   assert.deepEqual(pick({ profile: "gone" }), ["model", 80]);
-  const projectOnly = loaded({}, { sessions: { s1: { label: "one", memoryDir: "dir", overrides: { memoryDir: "from project" } } } });
-  assert.equal(resolveSettings(projectOnly, "a", "m", 100, { sessionId: "s1" }).memoryDir, ".pi-memory");
+});
+
+check("a project file cannot carry sessions: the type refuses it, and a session entry in it would not be read", () => {
+  // @ts-expect-error sessions are kept in the user file only, so the project file's type has no sessions
+  const projectOnly = loaded({}, { sessions: { s1: { label: "one", memoryDir: "dir", overrides: { due: { notice: "from project" } } } } });
+  const resolved = resolveSettings(projectOnly, "a", "m", 100, { sessionId: "s1" });
+  assert.deepEqual([resolved.due.notice, resolved.memoryDir], [DEFAULT_SETTINGS.due.notice, ".pi-memory"]);
+});
+
+check("the memory directory is the enrolled session's own, else the project file's, else the user file's, else the shipped default", () => {
+  const user = { memoryDir: "user dir", sessions: { s1: { label: "one", memoryDir: "session dir" } } };
+  const pick = (config: LoadedConfig, selection: { sessionId?: string; profile?: string } = {}) => resolveSettings(config, "a", "m", 100, selection).memoryDir;
+  assert.equal(pick(loaded(user, { memoryDir: "project dir" }), { sessionId: "s1" }), "session dir");
+  assert.equal(pick(loaded(user, { memoryDir: "project dir" }), { sessionId: "unknown" }), "project dir");
+  assert.equal(pick(loaded(user, { memoryDir: "project dir" })), "project dir");
+  assert.equal(pick(loaded(user), { sessionId: "unknown" }), "user dir");
+  assert.equal(pick(loaded(user), { profile: "focused" }), "user dir");
+  assert.equal(pick(loaded({ sessions: user.sessions }), { sessionId: "s1" }), "session dir");
+  assert.equal(pick(loaded({ sessions: user.sessions }), { sessionId: "other" }), ".pi-memory");
+  assert.equal(pick(loaded()), ".pi-memory");
+  assert.equal(pick(loaded(user, { memoryDir: "project dir" }), { sessionId: "s1", profile: "focused" }), "session dir");
 });
 
 check("layers are listed lowest first: defaults, providers, models, the session, then the named profile", () => {
+  const note = (notice: string): ConfigLayer => ({ due: { notice } });
   const config = loaded(
-    { default: { memoryDir: "ud" }, providers: { a: { memoryDir: "up" } }, models: { "a/m": { memoryDir: "um" } }, profiles: { f: { memoryDir: "uf" } }, sessions: { s: { label: "l", memoryDir: "d", overrides: { memoryDir: "us" } } } },
-    { default: { memoryDir: "pd" }, providers: { a: { memoryDir: "pp" } }, models: { "a/m": { memoryDir: "pm" } }, profiles: { f: { memoryDir: "pf" } } },
+    { default: note("ud"), providers: { a: note("up") }, models: { "a/m": note("um") }, profiles: { f: note("uf") }, sessions: { s: { label: "l", memoryDir: "d", overrides: note("us") } } },
+    { default: note("pd"), providers: { a: note("pp") }, models: { "a/m": note("pm") }, profiles: { f: note("pf") } },
   );
-  assert.deepEqual(layersFor(config, "a", "m", { sessionId: "s", profile: "f" }).map((layer) => layer.memoryDir), ["ud", "pd", "up", "pp", "um", "pm", "us", "uf", "pf"]);
-  assert.deepEqual(layersFor(config, "a", "m").map((layer) => layer.memoryDir), ["ud", "pd", "up", "pp", "um", "pm"]);
+  assert.deepEqual(layersFor(config, "a", "m", { sessionId: "s", profile: "f" }).map((layer) => layer.due?.notice), ["ud", "pd", "up", "pp", "um", "pm", "us", "uf", "pf"]);
+  assert.deepEqual(layersFor(config, "a", "m").map((layer) => layer.due?.notice), ["ud", "pd", "up", "pp", "um", "pm"]);
   assert.deepEqual(layersFor(loaded(), "a", "m"), []);
 });
 
 check("a provider or model named like an Object member is not mistaken for an entry", () => {
-  const config = loaded({ default: { memoryDir: "d" } });
+  const config = loaded({ default: { due: { notice: "d" } } });
   for (const name of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
-    assert.deepEqual(layersFor(config, name, name, { sessionId: name, profile: name }).map((layer) => layer.memoryDir), ["d"]);
+    assert.deepEqual(layersFor(config, name, name, { sessionId: name, profile: name }).map((layer) => layer.due?.notice), ["d"]);
+    assert.equal(resolveSettings(config, name, name, 100, { sessionId: name, profile: name }).memoryDir, ".pi-memory");
   }
-  const parsed = parseConfig('{"version":2,"providers":{"__proto__":{"memoryDir":"own"}}}', SOURCE, "user");
+  const parsed = parseConfig('{"version":2,"providers":{"__proto__":{"due":{"notice":"own"}}}}', SOURCE, "user");
   assert.equal(parsed.ok, true);
-  if (parsed.ok) assert.deepEqual(layersFor({ user: parsed.value, project: EMPTY_CONFIG }, "__proto__", "m").map((layer) => layer.memoryDir), ["own"]);
+  if (parsed.ok) assert.deepEqual(layersFor({ user: parsed.value, project: EMPTY_CONFIG }, "__proto__", "m").map((layer) => layer.due?.notice), ["own"]);
 });
 
 const word = fc.stringMatching(/^[a-z]{2,6}[0-9]$/);
@@ -458,7 +549,6 @@ const layerArb: fc.Arbitrary<ConfigLayer> = fc.record(
     due: fc.record({ maxTurns: fc.integer({ min: 1, max: 9 }), notice: noticeText }, optional),
     compactNow: fc.record({ minContext: tokens }, optional),
     idle: fc.record({ enabled: fc.boolean(), afterIdleMinutes: fc.integer({ min: 1, max: 1440 }), minContextTokens: tokens }, optional),
-    memoryDir: fc.constantFrom("a", "mem/x", ".pi-memory"),
   },
   optional,
 );
@@ -481,12 +571,11 @@ const LEAVES: readonly Leaf[] = [
   { name: "compactNow.minContext", set: (l) => l.compactNow?.minContext, resolved: (r) => r.compactNow.minContext, fallback: (w) => Math.max(1, Math.floor(0.2 * w)) },
   { name: "idle.afterIdleMinutes", set: (l) => l.idle?.afterIdleMinutes, resolved: (r) => r.idle.afterIdleMinutes, fallback: () => 60 },
   { name: "idle.minContextTokens", set: (l) => l.idle?.minContextTokens, resolved: (r) => r.idle.minContextTokens, fallback: () => 50_000 },
-  { name: "memoryDir", set: (l) => l.memoryDir, resolved: (r) => r.memoryDir, fallback: () => ".pi-memory" },
 ];
 
 const firstSet = (leaf: Leaf, highestFirst: ReadonlyArray<ConfigLayer | undefined>): unknown => highestFirst.map((layer) => layer && leaf.set(layer)).find((value) => value !== undefined);
 
-const fileOf = (provider: string, model: string, default_: ConfigLayer | undefined, providerLayer: ConfigLayer | undefined, modelLayer: ConfigLayer | undefined): ConfigFile => ({
+const fileOf = (provider: string, model: string, default_: ConfigLayer | undefined, providerLayer: ConfigLayer | undefined, modelLayer: ConfigLayer | undefined): ProjectConfigFile => ({
   version: 2,
   ...(default_ ? { default: default_ } : {}),
   ...(providerLayer ? { providers: { [provider]: providerLayer } } : {}),
@@ -526,14 +615,30 @@ check("property: idle is on exactly when some layer sets idle and none above it 
 });
 
 const sessionArb = fc.record({ label: word, memoryDir: word, overrides: layerArb }, { ...plain, requiredKeys: ["label", "memoryDir"] });
-const projectFileArb = fc.tuple(word, modelId, maybeLayer, maybeLayer, maybeLayer, maybeLayer).map(([provider, model, d, p, m, profile]) => ({
+const maybeDir = fc.option(fc.constantFrom("a", "mem/x", ".pi-memory"), { nil: undefined });
+const projectFileArb = fc.tuple(word, modelId, maybeLayer, maybeLayer, maybeLayer, maybeLayer, maybeDir).map(([provider, model, d, p, m, profile, dir]) => ({
   ...fileOf(provider, model, d, p, m),
   ...(profile ? { profiles: { focused: profile } } : {}),
+  ...(dir ? { memoryDir: dir } : {}),
 }));
 const userFileArb = fc.tuple(projectFileArb, fc.option(sessionArb, { nil: undefined })).map(([file, session]) => ({
   ...file,
   ...(session ? { sessions: { s1: session } } : {}),
 }));
+
+check("property: the memory directory comes from the enrolled session, else the project file, else the user file, else the default, whatever else is selected", () => {
+  const selection = fc.constantFrom({}, { sessionId: "s1" }, { sessionId: "other" }, { profile: "focused" }, { sessionId: "s1", profile: "focused" });
+  fc.assert(fc.property(maybeDir, maybeDir, fc.option(word, { nil: undefined }), selection, userFileArb, projectFileArb, word, modelId, (userDir, projectDir, sessionDir, picked, userBase, projectBase, provider, model) => {
+    const { memoryDir: _user, sessions: _sessions, ...user } = userBase;
+    const { memoryDir: _project, ...project } = projectBase;
+    const config: LoadedConfig = {
+      user: { ...user, ...(userDir ? { memoryDir: userDir } : {}), ...(sessionDir ? { sessions: { s1: { label: "l", memoryDir: sessionDir } } } : {}) },
+      project: { ...project, ...(projectDir ? { memoryDir: projectDir } : {}) },
+    };
+    const enrolled = picked.sessionId === "s1" ? sessionDir : undefined;
+    assert.equal(resolveSettings(config, provider, model, 1000, picked).memoryDir, enrolled ?? projectDir ?? userDir ?? ".pi-memory");
+  }));
+});
 
 check("property: every generated config passes the schema and survives a round trip through text", () => {
   fc.assert(fc.property(userFileArb, (file) => {
@@ -573,32 +678,91 @@ const objectPaths = (value: unknown, path: string[] = []): string[][] => {
 
 const MAPS = ["models", "providers", "profiles", "sessions"];
 
-check("property: an unknown key added anywhere in a valid file is an error that names the path it was added at", () => {
-  fc.assert(fc.property(userFileArb, fc.nat(), (file, pick) => {
+const strayKey = fc.constantFrom("", "/b", "/b/c", "-x");
+
+const nodeAt = (root: unknown, path: readonly string[]): object => {
+  const node = path.reduce<unknown>((current, key) => (current as Record<string, unknown>)[key], root);
+  return node as object;
+};
+
+check("property: unknown keys added anywhere in a valid file are each named once, at the path they were added at", () => {
+  fc.assert(fc.property(userFileArb, fc.array(fc.tuple(fc.nat(), strayKey), { minLength: 1, maxLength: 14 }), (file, picks) => {
     const copy: unknown = JSON.parse(JSON.stringify(file));
     const targets = objectPaths(copy).filter((path) => !(path.length === 1 && MAPS.includes(path[0])));
-    const path = targets[pick % targets.length];
-    const node = path.reduce<unknown>((current, key) => (current as Record<string, unknown>)[key], copy);
-    Object.assign(node as object, { zzUnknown: 1 });
+    const added = picks.map(([pick, tail], index) => ({ path: targets[pick % targets.length], key: `zz${index}${tail}` }));
+    for (const { path, key } of added) Object.assign(nodeAt(copy, path), { [key]: 1 });
     const result = parseConfig(JSON.stringify(copy), SOURCE, "user");
     assert.equal(result.ok, false);
     if (result.ok) return;
-    const named = result.errors.filter((issue) => issue.message === `${[SOURCE, ...path].join(".")} has unknown field "zzUnknown"`);
-    assert.equal(named.length, 1);
-    assert.deepEqual(named[0].path, path);
+    for (const { path, key } of added) {
+      const wanted = `${[SOURCE, ...path].join(".")} has unknown field ${JSON.stringify(key)}`;
+      const named: readonly ConfigIssue[] = result.errors.filter((issue) => issue.message === wanted);
+      assert.equal(named.length, 1, key);
+      assert.deepEqual(named[0].path, path);
+    }
   }));
 });
 
-check("property: parsing any text returns a result, never throws, and every error names the source", () => {
-  fc.assert(fc.property(fc.oneof(fc.jsonValue().map((value) => JSON.stringify(value)), fc.string()), fc.constantFrom<ConfigScope>("user", "project"), (text, scope) => {
+const leafPaths = (value: unknown, path: string[] = []): string[][] => {
+  if (typeof value !== "object" || value === null) return [path];
+  return Object.entries(value).flatMap(([key, child]) => leafPaths(child, [...path, key]));
+};
+
+check("property: a leaf of a valid file replaced by null is reported at its own path", () => {
+  fc.assert(fc.property(userFileArb, fc.nat(), (file, pick) => {
+    const copy: unknown = JSON.parse(JSON.stringify(file));
+    const targets = leafPaths(copy).filter((path) => path.length > 0 && !path.includes("summarizer"));
+    const path = targets[pick % targets.length];
+    Object.assign(nodeAt(copy, path.slice(0, -1)), { [path[path.length - 1]]: null });
+    const result = parseConfig(JSON.stringify(copy), SOURCE, "user");
+    assert.equal(result.ok, false);
+    if (result.ok) return;
+    assert.ok(result.errors.some((issue) => issue.path.join("\u0000") === path.join("\u0000")), path.join("."));
+  }));
+});
+
+const nearConfig = fc.tuple(userFileArb, fc.nat(), fc.uniqueArray(fc.string({ maxLength: 4 }), { maxLength: 16 }), fc.array(fc.tuple(fc.nat(), fc.jsonValue({ maxDepth: 2 })), { maxLength: 3 })).map(([file, where, burst, leaves]) => {
+  const copy: unknown = JSON.parse(JSON.stringify(file));
+  const targets = objectPaths(copy);
+  for (const key of burst) Object.defineProperty(nodeAt(copy, targets[where % targets.length]), key, { value: 1, enumerable: true, writable: true, configurable: true });
+  for (const [pick, value] of leaves) {
+    const targets = leafPaths(copy).filter((path) => path.length > 0);
+    const path = targets[pick % targets.length];
+    Object.assign(nodeAt(copy, path.slice(0, -1)), { [path[path.length - 1]]: value });
+  }
+  return JSON.stringify(copy);
+});
+
+check("property: parsing any text returns a result, never throws, and every refusal lists at least one error naming the source", () => {
+  const texts = fc.oneof(fc.jsonValue().map((value) => JSON.stringify(value)), fc.string(), nearConfig, nearConfig);
+  fc.assert(fc.property(texts, fc.constantFrom<ConfigScope>("user", "project"), (text, scope) => {
     const result = parseConfig(text, SOURCE, scope);
     if (result.ok) {
       assert.equal(Value.Check(scope === "user" ? ConfigFileSchema : ProjectConfigFileSchema, result.value), true);
       return;
     }
-    assert.ok(result.errors.length > 0);
+    assert.ok(result.errors.length > 0, text);
     for (const issue of result.errors) assert.ok(issue.message.startsWith(SOURCE), issue.message);
-  }));
+  }), { numRuns: 400 });
+});
+
+const openObjects = (node: unknown, at: string): string[] => {
+  if (Array.isArray(node)) return node.flatMap((child: unknown, index) => openObjects(child, `${at}[${index}]`));
+  if (typeof node !== "object" || node === null) return [];
+  const here = "type" in node && node.type === "object" && !("additionalProperties" in node && node.additionalProperties === false) ? [at] : [];
+  return [...here, ...Object.entries(node).flatMap(([key, child]) => openObjects(child, `${at}.${key}`))];
+};
+
+check("every object in every exported schema is closed to unknown keys", () => {
+  const exported = Object.entries(schemaModule).filter(([name]) => name.endsWith("Schema"));
+  assert.ok(exported.length >= 8, exported.map(([name]) => name).join(", "));
+  assert.deepEqual(exported.flatMap(([name, schema]) => openObjects(schema, name)), []);
+  assert.deepEqual(openObjects({ type: "object", properties: { inner: { type: "object", additionalProperties: false } } }, "probe"), ["probe"]);
+  const resolved = resolveSettings(loaded(), "acme", "chat", 1000);
+  for (const section of ["limits", "due", "compactNow", "idle"] as const) {
+    assert.equal(Value.Check(ResolvedSettingsSchema, { ...resolved, [section]: { ...resolved[section], extra: 1 } }), false, section);
+  }
+  assert.equal(Value.Check(ResolvedSettingsSchema, { ...resolved, extra: 1 }), false);
 });
 
 export const checks: readonly Check[] = checkList;

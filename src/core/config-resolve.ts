@@ -1,9 +1,9 @@
 import { CONFIG_VERSION, DEFAULT_SETTINGS } from "./config-schema.ts";
-import type { ConfigFile, ConfigLayer, ResolvedSettings } from "./config-schema.ts";
+import type { ConfigFile, ConfigLayer, ProjectConfigFile, ResolvedSettings, SessionEntry } from "./config-schema.ts";
 
 export interface LoadedConfig {
   user: ConfigFile;
-  project: ConfigFile;
+  project: ProjectConfigFile;
 }
 
 export interface Selection {
@@ -11,7 +11,7 @@ export interface Selection {
   profile?: string;
 }
 
-export const EMPTY_CONFIG: ConfigFile = { version: CONFIG_VERSION };
+export const EMPTY_CONFIG: ProjectConfigFile = { version: CONFIG_VERSION };
 
 const present = <T>(value: T | undefined): value is T => value !== undefined;
 
@@ -20,9 +20,12 @@ const own = <T>(map: Readonly<Record<string, T>> | undefined, key: string): T | 
 
 const fractionOf = (fraction: number, windowTokens: number): number => Math.max(1, Math.floor(fraction * windowTokens));
 
+const sessionOf = (config: LoadedConfig, selection: Selection): SessionEntry | undefined =>
+  selection.sessionId === undefined ? undefined : own(config.user.sessions, selection.sessionId);
+
 export function layersFor(config: LoadedConfig, provider: string, modelId: string, selection: Selection = {}): ConfigLayer[] {
   const files = [config.user, config.project];
-  const session = selection.sessionId === undefined ? undefined : own(config.user.sessions, selection.sessionId);
+  const session = sessionOf(config, selection);
   const profile = selection.profile;
   return [
     ...files.map((file) => file.default),
@@ -63,6 +66,6 @@ export function resolveSettings(
       afterIdleMinutes: highest((layer) => layer.idle?.afterIdleMinutes) ?? DEFAULT_SETTINGS.idle.afterIdleMinutes,
       minContextTokens: highest((layer) => layer.idle?.minContextTokens) ?? DEFAULT_SETTINGS.idle.minContextTokens,
     },
-    memoryDir: highest((layer) => layer.memoryDir) ?? DEFAULT_SETTINGS.memoryDir,
+    memoryDir: sessionOf(config, selection)?.memoryDir ?? config.project.memoryDir ?? config.user.memoryDir ?? DEFAULT_SETTINGS.memoryDir,
   };
 }

@@ -160,8 +160,11 @@ A `summarizer` has a `mode` and, depending on it, more fields:
 A `same-model` summarizer with no `prompt` does not intercept compaction: Pi compacts as usual, so a
 `thinkingLevel` or `failurePolicy` on its own changes nothing. It only adjusts a summarizer that runs.
 
-The file also accepts `limits`, `due`, `compactNow`, `memoryDir` and `sessions`. This release checks them and does
-not act on them yet. Any other key is refused.
+The file also accepts `limits`, `due`, `compactNow` (in any layer), `memoryDir`, and a `sessions` table in the user
+file. This release checks `limits`, `due`, `compactNow` and `memoryDir` and does not act on them yet. In a `sessions`
+entry, the `overrides` layer does apply to that session, for `summarizer` and `idle`, at position 2 of the
+[precedence](#precedence) below. The entry's `label`, `memoryDir` and `replacedBy` are checked and not acted on. Any
+other key is refused.
 
 ### Precedence
 
@@ -274,9 +277,10 @@ and per session (a named profile selected with `/compact-profile`):
 | `afterIdleMinutes` | 1 to 1440, default 60. How long after a run ends to wait. Set it to your provider's cache retention: the extension cannot see when a cache actually expires. |
 | `minContextTokens` | Default 50000. Smaller contexts are left alone; resending them costs less than a summary. |
 
-Fields merge one at a time with the usual [precedence](#precedence): session profile, project model, user model,
-project default, user default. In the example, astra waits 60 minutes (from `default`) and needs 200000 tokens
-(from its model entry). `/compact-profile no-idle` turns it off for the current session only, and
+Fields merge one at a time through the same layers as the [precedence](#precedence) list, from the named profile
+down to the user `default`: session profile, session overrides, then the `models`, `providers` and `default` entries,
+the project's over the user's at each level. In the example, astra waits 60 minutes (from `default`) and needs
+200000 tokens (from its model entry). `/compact-profile no-idle` turns it off for the current session only, and
 `/compact-profile reset` restores the inherited setting. `/compact-profile native` also turns it off for the
 session, because Pi's own behavior has no idle compaction. A `summarizer` of mode `native` in a layer says nothing
 about idle compaction: only the `idle` fields of the layers decide.

@@ -6,6 +6,21 @@
       "functions": { "uncovered": 4 }
     },
     "files": {
+      "src/core/config-parse.ts": {
+        "lines": { "uncovered": 0 },
+        "branches": { "uncovered": 0 },
+        "functions": { "uncovered": 0 }
+      },
+      "src/core/config-resolve.ts": {
+        "lines": { "uncovered": 0 },
+        "branches": { "uncovered": 0 },
+        "functions": { "uncovered": 0 }
+      },
+      "src/core/config-schema.ts": {
+        "lines": { "uncovered": 0 },
+        "branches": { "uncovered": 0 },
+        "functions": { "uncovered": 0 }
+      },
       "src/core/config.ts": {
         "lines": { "uncovered": 7 },
         "branches": { "uncovered": 25 },
@@ -71,6 +86,21 @@
       "functions": { "uncovered": 0 }
     },
     "files": {
+      "src/core/config-parse.ts": {
+        "lines": { "uncovered": 0 },
+        "branches": { "uncovered": 0 },
+        "functions": { "uncovered": 0 }
+      },
+      "src/core/config-resolve.ts": {
+        "lines": { "uncovered": 0 },
+        "branches": { "uncovered": 0 },
+        "functions": { "uncovered": 0 }
+      },
+      "src/core/config-schema.ts": {
+        "lines": { "uncovered": 0 },
+        "branches": { "uncovered": 0 },
+        "functions": { "uncovered": 0 }
+      },
       "src/core/config.ts": {
         "lines": { "uncovered": 0 },
         "branches": { "uncovered": 1 },

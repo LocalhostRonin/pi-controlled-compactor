@@ -2,7 +2,7 @@ import path from 'node:path'
 
 const LAYERS = {
   root: { label: 'src/index.ts', imports: ['core', 'host'], packages: [] },
-  core: { label: 'src/core/', imports: ['core'], packages: [] },
+  core: { label: 'src/core/', imports: ['core'], packages: ['typebox', 'typebox/value'] },
   store: { label: 'src/store/', imports: ['core', 'store'], packages: ['node:fs', 'node:fs/promises', 'node:path'] },
   pi: { label: 'src/pi/', imports: ['core', 'store', 'pi'], packages: ['@earendil-works/*'] },
   host: { label: 'src/pi/extension.ts', imports: ['core', 'store', 'pi'], packages: ['@earendil-works/*'] },

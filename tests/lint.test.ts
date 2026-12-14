@@ -980,10 +980,10 @@ describe("repo lint rules", () => {
     const files: Record<Layer, string> = { root: ROOT_FILE, core: CORE_FILE, store: STORE_FILE, pi: PI_FILE, host: ADAPTER_FILE };
     const targets: Record<Layer, string> = { root: "src/index.ts", core: "src/core/status-labels.ts", store: "src/store/config-files.ts", pi: "src/pi/diagnostic.ts", host: "src/pi/extension.ts" };
     const allowedLayers: Record<Layer, Layer[]> = { root: ["core", "host"], core: ["core"], store: ["core", "store"], pi: ["core", "store", "pi"], host: ["core", "store", "pi"] };
-    const packages = ["node:fs", "node:fs/promises", "node:path", "node:os", "node:timers", "fs", "path", "@earendil-works/pi-ai", "@earendil-works/pi-coding-agent", "some-package"];
+    const packages = ["node:fs", "node:fs/promises", "node:path", "node:os", "node:timers", "fs", "path", "@earendil-works/pi-ai", "@earendil-works/pi-coding-agent", "typebox", "typebox/value", "typebox/compile", "some-package"];
     const allowedPackages: Record<Layer, string[]> = {
       root: [],
-      core: [],
+      core: ["typebox", "typebox/value"],
       store: ["node:fs", "node:fs/promises", "node:path"],
       pi: ["@earendil-works/pi-ai", "@earendil-works/pi-coding-agent"],
       host: ["@earendil-works/pi-ai", "@earendil-works/pi-coding-agent"],
@@ -1008,7 +1008,7 @@ describe("repo lint rules", () => {
       ).toEqual(entries.map((entry) => [entry.specifier, entry.allowed ? "clear" : entry.refusal]));
       pairs += entries.length;
     }
-    expect(pairs).toBe(75);
+    expect(pairs).toBe(90);
   });
 
   it("judges the import and export forms alike, type-only, inline type, side-effect and import-equals included", { timeout: LINT_TIMEOUT_MS }, async () => {
@@ -1119,7 +1119,7 @@ describe("repo lint rules", () => {
       expect(adapterEntry.message, specifier).toBe("src/pi/ may not import src/pi/extension.ts: it is the adapter, the one file that registers with pi and names pi's raw contexts, and only src/index.ts imports it.");
     }
     const [entryJs] = await lintWithRule("layer-imports", [], 'import "../index.js";\n', "src/core/x.ts");
-    expect(entryJs.message).toBe('src/core/ may import only src/core/, but "../index.js" points at src/index.ts.');
+    expect(entryJs.message).toBe('src/core/ may import only src/core/, typebox and typebox/value, but "../index.js" points at src/index.ts.');
     const [builtin] = await lintWithRule("layer-imports", [], 'import "node:os";\n', "src/store/x.ts");
     expect(builtin.message).toBe('src/store/ may import only src/core/, src/store/, node:fs, node:fs/promises and node:path, but "node:os" points at a package.');
   });

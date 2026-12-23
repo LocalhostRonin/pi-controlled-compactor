@@ -17,7 +17,7 @@ All notable changes to this project are documented here. The format follows
   `context-evidence:<sha256>` references.
 
 ### Changed
-- Built and tested against Pi 1.11.0.
+- Built and tested against Pi 1.11.0, which needs Node.js 22.19 or newer.
 - Failure notices say why. With `failurePolicy: "native"` the fallback is reported after Pi's summary is saved,
   in the line that names its writer.
 - Nothing is printed to stderr in JSON and print runs.

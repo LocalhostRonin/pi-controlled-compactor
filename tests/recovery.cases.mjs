@@ -86,3 +86,18 @@ test("a summary that only mentions the tag keeps its text, and an unsaved sessio
     "<context-recovery>\nTranscript: none, this session is not saved.\nSummary written by local/qwen-summary.\n</context-recovery>",
   );
 });
+
+test("a message deleted or edited afterwards is listed as it now reads, and the latest change wins", () => {
+  const edit = (targetId, replacement) => ({ type: "context_edit", id: `edit-${targetId}`, targetId, replacement });
+  const branch = [
+    user("1", "my old door code is 4417"),
+    user("2", "use the south bed"),
+    user("3", "water on Fridays"),
+    user("9", "kept"),
+    edit("2", { content: [{ type: "text", text: "use the north bed" }] }),
+    edit("1", null),
+    edit("3", null),
+    edit("3", { content: "water on Sundays" }),
+  ];
+  assert.deepEqual(compactedUserMessages(branch, "9"), ["use the north bed", "water on Sundays"]);
+});

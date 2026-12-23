@@ -13,6 +13,7 @@
  *
  * Never load this file outside tests.
  */
+import { appendFileSync } from "node:fs";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import type { FauxResponseFactory } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -44,13 +45,22 @@ function sleep(ms: number, signal: AbortSignal | undefined): Promise<void> {
   });
 }
 
-const chatResponses: FauxResponseFactory = (context) => {
-  if (isSummaryRequest(context)) return fauxAssistantMessage("E2E-NATIVE-SUMMARY from e2e-chat/chat");
+function logSummaryRequest(model: string): void {
+  const log = process.env.PSC_E2E_REQUEST_LOG;
+  if (log) appendFileSync(log, `${model}\n`);
+}
+
+const chatResponses: FauxResponseFactory = (context, _options, _state, model) => {
+  if (isSummaryRequest(context)) {
+    logSummaryRequest(`e2e-chat/${model.id}`);
+    return fauxAssistantMessage("E2E-NATIVE-SUMMARY from e2e-chat/chat");
+  }
   const prompt = lastUserText(context).replace(/\s+/g, " ").trim().slice(0, 40);
   return fauxAssistantMessage(`ACK ${prompt}`);
 };
 
 const summaryResponses: FauxResponseFactory = async (context, options, _state, model) => {
+  logSummaryRequest(`e2e-summary/${model.id}`);
   if (model.id === "broken") {
     return fauxAssistantMessage("", { stopReason: "error", errorMessage: "e2e provider failure" });
   }

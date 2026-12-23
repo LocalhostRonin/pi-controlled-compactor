@@ -1,4 +1,5 @@
 import { COMPACT_FAILURE_STATUS_KEY, COMPACT_STATUS_KEY } from "../core/status-labels.ts";
+import { canTell } from "./diagnostic.ts";
 
 export type RunMode = "tui" | "rpc" | "json" | "print";
 
@@ -35,7 +36,7 @@ export function createCompactStatusTracker() {
   const setFailure = (port: StatusPort, text: string | undefined): void => {
     failureShown = text !== undefined;
     bestEffort(() => {
-      if (port.hasUI()) port.setStatus(COMPACT_FAILURE_STATUS_KEY, text);
+      if (canTell(port)) port.setStatus(COMPACT_FAILURE_STATUS_KEY, text);
     });
   };
 
@@ -52,7 +53,8 @@ export function createCompactStatusTracker() {
     },
     showFailure: setFailure,
     clearFailure(port: StatusPort): void {
-      if (failureShown) setFailure(port, undefined);
+      const hostMayKeepItAcrossReload = port.mode() === "rpc";
+      if (failureShown || hostMayKeepItAcrossReload) setFailure(port, undefined);
     },
     begin(port: StatusPort, label: string): void {
       active = true;

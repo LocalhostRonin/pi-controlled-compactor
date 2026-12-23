@@ -10,6 +10,8 @@ export interface BranchEntry {
   id: string;
   type: string;
   message?: unknown;
+  targetId?: string;
+  replacement?: { content: unknown } | null;
 }
 
 export function stripRecoveryBlocks(text: string): string {
@@ -37,12 +39,16 @@ function clip(text: string): string {
 export function compactedUserMessages(branch: readonly BranchEntry[], firstKeptEntryId: string): string[] {
   const kept = branch.findIndex((entry) => entry.id === firstKeptEntryId);
   const compacted = kept === -1 ? branch : branch.slice(0, kept);
+  const laterContextEdits = new Map(branch.filter((entry) => entry.type === "context_edit").map((entry) => [entry.targetId, entry.replacement]));
   const newestFirst = new Set<string>();
   let total = 0;
   for (let index = compacted.length - 1; index >= 0; index--) {
     const entry = compacted[index];
     if (entry.type !== "message") continue;
-    const text = clip(userText(entry.message));
+    const edit = laterContextEdits.get(entry.id);
+    if (edit === null) continue;
+    const message = edit === undefined || !isRecord(entry.message) ? entry.message : { ...entry.message, content: edit.content };
+    const text = clip(userText(message));
     if (!text.trim() || newestFirst.has(text)) continue;
     if (total + text.length > RECOVERY_TOTAL_CHARS) break;
     total += text.length;

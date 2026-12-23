@@ -38,13 +38,14 @@ idle compaction, is off until you turn it on.
 ```
 
 Pi still prepares the compaction: which messages are summarized, where the retained tail starts and how many tokens
-were used. The extension only produces the summary text. Raw history stays in Pi's session file, and the result is
-an ordinary Pi compaction entry.
+were used. The extension produces the summary text, which ends with its own
+[recovery section](#after-a-compaction). Raw history stays in Pi's session file, and the result is an ordinary Pi
+compaction entry.
 
 ## Requirements
 
 - Pi (`@earendil-works/pi-coding-agent`). Tested with 1.11.0; other versions are untested.
-- Node.js 22.16 or newer.
+- Node.js 22.19 or newer, as Pi 1.11.0 requires.
 
 ## Install
 
@@ -203,7 +204,9 @@ broken, so you always have a way back to Pi's own compaction.
 ### Model only
 
 With a `specified` summarizer and no `prompt` (and optionally a `thinkingLevel`), the extension calls Pi's exported `compact()` helper with that
-model. Pi's prompt, split-turn handling, file tracking and result format stay exactly as they are.
+model. The prompt, split-turn handling and file tracking are Pi's own. The extension adds its
+[request to keep what later turns need](#after-a-compaction) to the text you typed after `/compact`, and its recovery
+section and the writer's name to the result.
 
 When Pi splits a turn, it summarizes the history and the beginning of the split turn separately and joins the two
 parts. The extension adds a `[HISTORY]` and a `[TURN_PREFIX]` label to Pi's separator. The labels say where each part
@@ -230,7 +233,8 @@ included. Unknown placeholders are rejected when the configuration is loaded. Re
 ## After a compaction
 
 In the terminal UI and in RPC hosts, every saved compaction is followed by one line naming the model that wrote
-the summary, including Pi's own summaries:
+the summary, including Pi's own summaries. A virtual model is named as a route (`the route router/auto`), because
+the model behind it can differ:
 
 ```
 Compaction summary written by google/gemini-3.8-flash.
@@ -249,7 +253,8 @@ A summary written through this extension also carries two things Pi's own summar
 - **One recovery section** at the end, between `<context-recovery>` tags: the path of the session transcript, the
   newest compacted user messages word for word (oldest first, without duplicates, at most 1,000 characters each and
   8,000 in total), and the name of the model that wrote the summary. It is rebuilt on every compaction, from the
-  active branch, and the previous one is removed before the summarizer sees the previous summary.
+  active branch, and the previous one is removed before the summarizer sees the previous summary. A message you
+  deleted is left out, and an edited one is listed as it now reads.
 
 ## Idle compaction
 
@@ -333,8 +338,9 @@ is aborted or tries to call a tool. A partial summary is never stored.
   says to add `"version": 2` and write the settings as shown here. Fix the file or run `/compact-profile native`.
 
 When no summary could be written, including when Pi's own summary fails, a `Compaction failed: ...` status line
-stays in that chat until a compaction succeeds. It is not saved in the session, so restarting or reloading Pi drops
-it. JSON and print runs show neither the notice nor the line.
+stays in that chat until a compaction succeeds. It is not saved in the session, so restarting Pi drops it. A host
+that keeps status lines across an extension reload shows it until the next compaction succeeds. JSON and print runs
+show neither the notice nor the line.
 
 The model-only and replacement-prompt strategies are not split into parts. If the history does not fit the
 summarizer's context window, they fail before any request. Pick a summarizer with

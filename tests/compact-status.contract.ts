@@ -151,8 +151,7 @@ test("noninteractive print mode runs the configured compaction and prints nothin
       version: 2,
       default: { summarizer: { mode: "specified", models: [`${OFFLINE_SUMMARIZER_PROVIDER_ID}/${OFFLINE_SUMMARIZER_MODEL_ID}`] } },
     });
-    // Pi's print mode binds no UI context.
-    await harness.session.bindExtensions({ mode: "print" });
+    const { calls } = await bindMode(harness, "print");
     appendConversation(harness, [
       { user: "PRINT_MODE_STATUS_MUST_STAY_SILENT_".repeat(3), assistant: "old answer" },
       { user: "retained recent input", assistant: "retained recent tail" },
@@ -167,6 +166,7 @@ test("noninteractive print mode runs the configured compaction and prints nothin
     assert.equal(getCompactionEntries(harness).at(-1)?.fromHook, true);
     assert.match(result.summary, /PRINT_MODE_EXTENSION_SUMMARY/);
     assert.deepEqual(writes, [0, 0]);
+    assert.deepEqual(calls, []);
   } finally {
     await harness.close();
   }
@@ -205,7 +205,6 @@ test("a fail-closed configured failure clears the status without a success notic
   }
 });
 
-// The ask: after two compactions the summary has one recovery section, rebuilt, and the chat keeps its own model.
 test("each compaction rebuilds one recovery section from what it compacted, and the chat keeps its model", async () => {
   const harness = await createOfflineCompactionHarness({
     keepRecentTokens: 8,
@@ -285,8 +284,8 @@ test("when pi's own summary fails, the chat says so once and keeps the failure l
     await assert.rejects(harness.session.compact());
 
     assert.deepEqual(calls, [
-      { method: "notify", args: [`No compaction summary was written: Pi's own summary by ${CHAT} failed. The chat is unchanged. Pi's error message shows the cause.`, "error"] },
-      { method: "setStatus", args: ["pi-controlled-compactor:failed", `Compaction failed: Pi's own summary by ${CHAT} failed`] },
+      { method: "notify", args: [`No compaction summary was written: Pi's own summary by ${CHAT} failed (its reply was cut off at the token limit). The chat is unchanged. Pi's error message shows the details.`, "error"] },
+      { method: "setStatus", args: ["pi-controlled-compactor:failed", `Compaction failed: Pi's own summary by ${CHAT} failed (its reply was cut off at the token limit)`] },
     ]);
   } finally {
     await harness.close();

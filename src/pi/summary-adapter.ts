@@ -21,6 +21,7 @@ import {
   SPLIT_TURN_MARKER,
   SummaryRejected,
 } from "../core/summary.ts";
+import { stripRecoveryBlocks } from "../core/recovery.ts";
 import type { ConfiguredSummarizer, PromptSummarizer } from "../core/summary.ts";
 import { readContextWindow } from "./model-window.ts";
 
@@ -68,7 +69,7 @@ function assertFinalResponse(response: CompactResponse, label: string): string {
   if (response.content.some((block) => block.type === "toolCall")) {
     throw new SummaryRejected(`Compact ${label} summary attempted to call a tool`, "the reply tried to call a tool");
   }
-  const text = textContent(response);
+  const text = stripRecoveryBlocks(textContent(response));
   if (!text) throw new SummaryRejected(`Compact ${label} summary was empty`, "the reply was empty");
   return text;
 }
@@ -254,7 +255,10 @@ export const promptSummaryAdapter: CompactSummaryAdapter = {
     const summary = assertFinalResponse(response, "replacement-prompt");
     const visibleSummary = appendFileTags(summary, fileTags);
     if (visibleSummary.length > MAX_REPLACEMENT_SUMMARY_CHARS) {
-      throw new Error(`Compact replacement summary exceeds the ${MAX_REPLACEMENT_SUMMARY_CHARS}-character output limit`);
+      throw new SummaryRejected(
+        `Compact replacement summary exceeds the ${MAX_REPLACEMENT_SUMMARY_CHARS}-character output limit`,
+        "the summary was over the length limit",
+      );
     }
 
     return {

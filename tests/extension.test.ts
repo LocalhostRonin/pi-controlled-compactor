@@ -5,6 +5,7 @@ import { SessionManager, type ExtensionAPI, type ExtensionContext } from "@earen
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerControlledCompactor } from "../src/index.ts";
 import { SESSION_PROFILE_ENTRY } from "../src/core/session-profile.ts";
+import { MAX_REPLACEMENT_SUMMARY_CHARS } from "../src/core/summary.ts";
 import { abortedSignal, assistantResponse, compactEvent, fakeModel, preparation, usage } from "./compaction-fakes.ts";
 
 type ExtensionMode = ExtensionContext["mode"];
@@ -864,7 +865,7 @@ describe("compact activity status", () => {
       const result = await fx.beforeCompact(compactEvent({ reason: "threshold" }), fx.context) as { compaction: { summary: string; details: unknown } };
       expect(result.compaction.summary).toContain("mode-gated summary");
       await emit(fx, "session_compact", sessionCompactEvent(result.compaction, true, "threshold"));
-      expect(fx.ui.setStatus, `mode=${mode}`).not.toHaveBeenCalled();
+      expect(fx.ui.setStatus.mock.calls, `mode=${mode}`).toEqual(mode === "rpc" ? [["pi-controlled-compactor:failed", undefined]] : []);
       expect(fx.ui.notify.mock.calls, `mode=${mode}`).toEqual(mode === "rpc" ? [[namedBy("other/summarizer"), "info"]] : []);
     }
   });
@@ -899,7 +900,6 @@ describe("compact activity status", () => {
   });
 });
 
-// Asked for: each plugin summary ends with exactly one recovery section, rebuilt on each compaction.
 describe("the recovery section of a plugin summary", () => {
   it("is rebuilt from the session's own entries on a second compaction, and a session with no file says so", async () => {
     const fx = await fixture();
@@ -921,6 +921,8 @@ describe("the recovery section of a plugin summary", () => {
     session.appendMessage(assistantResponse("Noted: eight beds.") as unknown as Parameters<SessionManager["appendMessage"]>[0]);
     say([{ type: "image", data: "AAAA", mimeType: "image/png" }, { type: "text", text: "Never water after noon." }]);
     say("Never water after noon.");
+    session.appendContextEdit(say("The shed code is 4417."), null);
+    session.appendContextEdit(say("Use the south bed."), { content: "Use the north bed." });
     const first = await compactUpTo(say("What is planted where?"));
 
     expect(beforeRecovery(first)).toContain("what happened so far");
@@ -928,6 +930,9 @@ describe("the recovery section of a plugin summary", () => {
     expect(first.match(/^> Never water after noon\.$/gm)).toHaveLength(1);
     expect(first).toContain(" [cut]\n");
     expect(first).not.toContain("Forget this once it no longer fits.");
+    expect(first).not.toContain("4417");
+    expect(first).toContain("> Use the north bed.");
+    expect(first).not.toContain("south bed");
     expect(first).not.toContain("> Noted: eight beds.");
 
     say("Move the beans to bed C.");
@@ -939,7 +944,6 @@ describe("the recovery section of a plugin summary", () => {
   });
 });
 
-// Asked for: when no summary can be written, an error says why and a status line stays until one succeeds.
 describe("the failure line", () => {
   const failureLine = (why: string | undefined) => ["pi-controlled-compactor:failed", why === undefined ? undefined : `Compaction failed: ${why}`];
 
@@ -953,12 +957,43 @@ describe("the failure line", () => {
     await writeProjectConfig(fx.cwd, { version: 2, default: { summarizer: { mode: "native" } } });
     await fx.beforeCompact(compactEvent(), fx.context);
     await emit(fx, "session_compact_failed", { ...compactFailedEvent(), aborted: false, errorMessage: "Summarization failed: overloaded" });
-    expect(fx.ui.setStatus).toHaveBeenLastCalledWith(...failureLine("Pi's own summary by chat/chat-model failed"));
-    expect(fx.ui.notify).toHaveBeenLastCalledWith(expect.stringMatching(/^No compaction summary was written: Pi's own summary by chat\/chat-model failed\./), "error");
+    expect(fx.ui.setStatus).toHaveBeenLastCalledWith(...failureLine("Pi's own summary by chat/chat-model failed (the request failed)"));
+    expect(fx.ui.notify).toHaveBeenLastCalledWith(expect.stringMatching(/^No compaction summary was written: Pi's own summary by chat\/chat-model failed \(the request failed\)\./), "error");
 
     await fx.beforeCompact(compactEvent(), fx.context);
     await emit(fx, "session_compact", sessionCompactEvent("pi native summary", false));
     expect(fx.ui.setStatus).toHaveBeenLastCalledWith(...failureLine(undefined));
+  });
+
+  it("says a summary pi could not save was not stored", async () => {
+    const fx = await fixture({ mode: "rpc" });
+    await writeProjectConfig(fx.cwd, { version: 2, default: specified("other/summarizer") });
+    await emit(fx, "session_compact_failed", { ...compactFailedEvent(), aborted: false, errorMessage: "Compaction failed: nothing to compact" });
+    expect(fx.ui.notify).not.toHaveBeenCalled();
+
+    await fx.beforeCompact(compactEvent(), fx.context);
+    await emit(fx, "session_compact_failed", { ...compactFailedEvent(), aborted: false, fromExtension: true, errorMessage: "Compaction failed: ENOSPC: no space left on device, write" });
+
+    expect(fx.ui.setStatus).toHaveBeenLastCalledWith(...failureLine("the summary could not be saved"));
+    expect(fx.ui.notify).toHaveBeenLastCalledWith("No compaction summary was stored: the summary could not be saved. Pi's error message shows the cause.", "error");
+  });
+
+  it("refuses a replacement summary that is over the limit once its recovery section is added", async () => {
+    const fx = await fixture({ mode: "rpc" });
+    await writeProjectConfig(fx.cwd, { version: 2, default: specified("other/summarizer", { prompt: "summarize {{conversation}}" }) });
+    fx.completions.push(assistantResponse("x".repeat(MAX_REPLACEMENT_SUMMARY_CHARS - 150)));
+    await expect(fx.beforeCompact(compactEvent(), fx.context)).resolves.toEqual({ cancel: true });
+
+    expect(fx.ui.setStatus).toHaveBeenLastCalledWith(...failureLine("other/summarizer wrote no summary: the summary was over the length limit"));
+  });
+
+  it("names a virtual chat model as a route", async () => {
+    const fx = await fixture({ mode: "rpc" });
+    const context = { ...fx.context, model: { ...fakeModel("router", "auto"), api: "pi-virtual" } } as unknown as ExtensionContext;
+    await fx.beforeCompact(compactEvent(), context);
+    await fx.handlers.get("session_compact")!(sessionCompactEvent("pi native summary", false), context);
+
+    expect(fx.ui.notify.mock.calls).toEqual([["Compaction summary written by the route router/auto, the chat model (Pi's own summary).", "info"]]);
   });
 
   it("gives both reasons when pi fails after the configured model did", async () => {
@@ -969,10 +1004,10 @@ describe("the failure line", () => {
     await emit(fx, "session_compact_failed", { ...compactFailedEvent(), aborted: false, errorMessage: "Summarization failed: overloaded" });
 
     expect(fx.ui.notify).toHaveBeenLastCalledWith(
-      expect.stringMatching(/^No compaction summary was written: other\/summarizer wrote no summary: the reply was empty, and Pi's own summary by chat\/chat-model failed\./),
+      expect.stringMatching(/^No compaction summary was written: other\/summarizer wrote no summary: the reply was empty, and Pi's own summary by chat\/chat-model failed \(the request failed\)\./),
       "error",
     );
-    expect(fx.ui.setStatus).toHaveBeenLastCalledWith(...failureLine("other/summarizer wrote no summary: the reply was empty"));
+    expect(fx.ui.setStatus).toHaveBeenLastCalledWith(...failureLine("other/summarizer wrote no summary: the reply was empty, and Pi's own summary by chat/chat-model failed (the request failed)"));
   });
 
   it("is not drawn, and nothing is said, in json and print", async () => {

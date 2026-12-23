@@ -6,11 +6,11 @@ import { DEFAULT_SETTINGS } from "../core/config-schema.ts";
 import type { ConfigLayer, Summarizer } from "../core/config-schema.ts";
 import { getSessionProfile, NATIVE_SESSION_PROFILE, SESSION_PROFILE_ENTRY } from "../core/session-profile.ts";
 import type { SessionProfileEntry } from "../core/session-profile.ts";
-import { failureStatusLine, piFailureNotice, writerNotice } from "../core/outcome.ts";
+import { failureStatusLine, piFailureNotice, piFailureReason, UNSAVED_SUMMARY, unsavedNotice, writerNotice } from "../core/outcome.ts";
 import type { PiRun } from "../core/outcome.ts";
 import { compactedUserMessages, recoverySection, stripRecoveryBlocks } from "../core/recovery.ts";
 import { compactStatusLabel } from "../core/status-labels.ts";
-import { CompactInputBudgetError, hasPrompt, interceptsCompaction, summarizerModel, SummaryRejected } from "../core/summary.ts";
+import { CompactInputBudgetError, hasPrompt, interceptsCompaction, MAX_REPLACEMENT_SUMMARY_CHARS, summarizerModel, SummaryRejected } from "../core/summary.ts";
 import type { ConfiguredSummarizer } from "../core/summary.ts";
 import { loadConfig, updateUserIdleDefault } from "../store/config-files.ts";
 import { createCompactStatusTracker } from "./compact-status.ts";
@@ -50,6 +50,7 @@ export interface CompactedRun {
 }
 
 export interface FailedRun {
+  fromExtension: boolean;
   errorMessage?: string | undefined;
 }
 
@@ -100,7 +101,13 @@ function validateResult(
   }
 }
 
-const nameOf = (model: Model<Api> | undefined): string => (model ? `${model.provider}/${model.id}` : "an unknown model");
+const VIRTUAL_MODEL_API = "pi-virtual";
+
+function nameOf(model: Model<Api> | undefined): string {
+  if (!model) return "an unknown model";
+  const name = `${model.provider}/${model.id}`;
+  return model.api === VIRTUAL_MODEL_API ? `the route ${name}` : name;
+}
 
 function failureReason(error: unknown, writer: string): string {
   if (error instanceof CompactInputBudgetError) return `the conversation is too large for ${writer}`;
@@ -147,9 +154,13 @@ async function runConfiguredSummary(
     transcript: session.transcriptPath(),
     writer,
   });
+  const summary = `${stripRecoveryBlocks(result.summary)}\n\n${recovery}`;
+  if (hasPrompt(summarizer) && summary.length > MAX_REPLACEMENT_SUMMARY_CHARS) {
+    throw new SummaryRejected("Compact replacement summary exceeds the output limit", "the summary was over the length limit");
+  }
   return {
     ...result,
-    summary: `${stripRecoveryBlocks(result.summary)}\n\n${recovery}`,
+    summary,
     details: { ...(result.details && typeof result.details === "object" ? result.details : {}), writtenBy: writer },
   };
 }
@@ -261,16 +272,18 @@ export async function resolveIdlePolicy(agentDir: string, session: SessionPort):
 export function createCompactor({ agentDir, adapter, idle }: CompactorOptions): Compactor {
   const status = createCompactStatusTracker();
   let piRun: PiRun | undefined;
-  const passToPi = (session: SessionPort, run: PiRun = {}): void => {
+  const passToPi = (session: SessionPort, because?: string): void => {
     status.clearOnNativePassThrough(session);
-    piRun = run;
+    piRun = { writer: nameOf(session.model()), ...(because === undefined ? {} : { because }) };
   };
   const reportFailure = (session: SessionPort, notice: string, why: string): void => {
     notifyPerson(session, notice);
     status.showFailure(session, failureStatusLine(why));
   };
   return {
-    async beforeCompact(event, session) {
+    async beforeCompact(event, live) {
+      const chatModelPiAlreadyFixed = live.model();
+      const session: SessionPort = { ...live, model: () => chatModelPiAlreadyFixed };
       const idleTriggered = idle.consumeIdleTrigger();
       piRun = undefined;
       status.clearWriter(session);
@@ -314,7 +327,7 @@ export function createCompactor({ agentDir, adapter, idle }: CompactorOptions): 
         const writer = summarizerModel(summarizer) ?? nameOf(session.model());
         const why = failureReason(error, writer);
         if (summarizer.failurePolicy === "native") {
-          passToPi(session, { because: why });
+          passToPi(session, why);
           return undefined;
         }
         const notice = error instanceof CompactInputBudgetError
@@ -331,7 +344,7 @@ export function createCompactor({ agentDir, adapter, idle }: CompactorOptions): 
       const notice = writerNotice({
         fromExtension: event.fromExtension,
         details: event.compactionEntry.details,
-        chatModel: nameOf(session.model()),
+        chatModel: piRun?.writer ?? nameOf(session.model()),
         because: piRun?.because,
       });
       const level = piRun?.because === undefined ? "info" : "warning";
@@ -341,9 +354,13 @@ export function createCompactor({ agentDir, adapter, idle }: CompactorOptions): 
     },
     afterCompactFailed(event, session) {
       status.handleCompactFailed(session);
-      if (piRun && event.errorMessage !== undefined) {
-        const why = piRun.because ?? `Pi's own summary by ${nameOf(session.model())} failed`;
-        reportFailure(session, piFailureNotice(nameOf(session.model()), piRun.because), why);
+      if (event.errorMessage !== undefined) {
+        if (event.fromExtension) {
+          reportFailure(session, unsavedNotice, UNSAVED_SUMMARY);
+        } else if (piRun) {
+          const why = piFailureReason(piRun, event.errorMessage);
+          reportFailure(session, piFailureNotice(why), why);
+        }
       }
       piRun = undefined;
     },

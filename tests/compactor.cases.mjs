@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { SESSION_PROFILE_ENTRY } from "../src/core/session-profile.ts";
 import { COMPACT_FAILURE_STATUS_KEY, COMPACT_STATUS_KEY } from "../src/core/status-labels.ts";
-import { CompactInputBudgetError } from "../src/core/summary.ts";
+import { CompactInputBudgetError, MAX_REPLACEMENT_SUMMARY_CHARS } from "../src/core/summary.ts";
 import registerWithPiAgentDir, { registerControlledCompactor } from "../src/pi/extension.ts";
 import { CONFIG_FILE_NAME } from "../src/store/config-files.ts";
 import { abortedSignal, assistantResponse, compactEvent, fakeModel, fakePi } from "./compaction-fakes.ts";
@@ -33,7 +33,7 @@ const native = { summarizer: { mode: "native" } };
 
 const sessionEntry = (profile) => ({ type: "custom", customType: SESSION_PROFILE_ENTRY, data: { version: 1, profile } });
 
-async function fixture(t, { mode = "tui", projectTrusted = true } = {}) {
+async function fixture(t, { mode = "tui", projectTrusted = true, hasUI = mode === "tui" || mode === "rpc" } = {}) {
   const root = await mkdtemp(join(tmpdir(), "psc-compactor-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const cwd = join(root, "project");
@@ -62,7 +62,7 @@ async function fixture(t, { mode = "tui", projectTrusted = true } = {}) {
   const context = {
     cwd,
     mode,
-    hasUI: mode === "tui" || mode === "rpc",
+    hasUI,
     thinkingLevel: "off",
     model: chat,
     ui: {
@@ -90,7 +90,7 @@ async function fixture(t, { mode = "tui", projectTrusted = true } = {}) {
     await pi.handlers.get("session_compact")({ type: "session_compact", ...event }, context);
   };
   const saved = (result) => persisted({ fromExtension: result !== undefined, compactionEntry: { details: result?.compaction.details } });
-  const failed = (errorMessage) => pi.handlers.get("session_compact_failed")({ type: "session_compact_failed", errorMessage }, context);
+  const failed = (errorMessage, fromExtension = false) => pi.handlers.get("session_compact_failed")({ type: "session_compact_failed", errorMessage, fromExtension }, context);
   return { root, cwd, agentDir, chat, alternate, context, notified, statuses, widgets, branch, adapter, adapterRequests, pi, compactWith, run, persisted, saved, failed };
 }
 
@@ -248,14 +248,14 @@ test("when pi's own summary fails there is one error notice and a failure line, 
 
   await fx.compactWith();
   await fx.failed("Compaction failed: provider exploded: secret-token");
-  assert.deepEqual(fx.notified, [[`No compaction summary was written: Pi's own summary by ${CHAT} failed. The chat is unchanged. Pi's error message shows the cause.`, "error"]]);
-  assert.deepEqual(fx.statuses, [[COMPACT_FAILURE_STATUS_KEY, `Compaction failed: Pi's own summary by ${CHAT} failed`]]);
+  assert.deepEqual(fx.notified, [[`No compaction summary was written: Pi's own summary by ${CHAT} failed (the request failed). The chat is unchanged. Pi's error message shows the details.`, "error"]]);
+  assert.deepEqual(fx.statuses, [[COMPACT_FAILURE_STATUS_KEY, `Compaction failed: Pi's own summary by ${CHAT} failed (the request failed)`]]);
 
   await writeUser(fx, { version: 2, default: specified("ghost/missing", { failurePolicy: "native" }) });
   await fx.compactWith();
   await fx.failed("Compaction failed: overloaded");
-  assert.deepEqual(fx.notified.at(-1), [`No compaction summary was written: ${UNAVAILABLE}, and Pi's own summary by ${CHAT} failed. The chat is unchanged. Pi's error message shows the cause.`, "error"]);
-  assert.deepEqual(fx.statuses.at(-1), [COMPACT_FAILURE_STATUS_KEY, `Compaction failed: ${UNAVAILABLE}`]);
+  assert.deepEqual(fx.notified.at(-1), [`No compaction summary was written: ${UNAVAILABLE}, and Pi's own summary by ${CHAT} failed (the request failed). The chat is unchanged. Pi's error message shows the details.`, "error"]);
+  assert.deepEqual(fx.statuses.at(-1), [COMPACT_FAILURE_STATUS_KEY, `Compaction failed: ${UNAVAILABLE}, and Pi's own summary by ${CHAT} failed (the request failed)`]);
 });
 
 test("a compaction no run of ours announced still gets one notice naming its writer", async (t) => {
@@ -345,7 +345,6 @@ test("an adapter that throws cancels with a message that fits the failure, and s
   assert.equal(fx.notified.some(([message]) => message.includes("secret-token")), false);
 });
 
-// Goal 3 of the writer-notice ask: json and print runs print nothing of ours.
 test("without a UI neither a refusal nor a finished compaction prints or draws anything", async (t) => {
   const printed = [mock.method(console, "error", () => undefined), mock.method(console, "log", () => undefined)];
   t.after(() => printed.forEach((method) => method.mock.restore()));
@@ -614,4 +613,112 @@ test("the extension's entry point reads the configuration from pi's agent direct
   assert.deepEqual([...pi.commands.keys()], ["compact-profile", "compact-idle"]);
   await pi.commands.get("compact-idle").handler("status", fx.context);
   assert.deepEqual(fx.notified, [[`Idle compaction for all chats: ${DEFAULT_IDLE}.\nThis session (chat/chat-model): ${DEFAULT_IDLE}.`, "info"]]);
+});
+
+const REPLACEMENT = sameModel({ prompt: "summarize {{conversation}}" });
+const OTHER = fakeModel("later", "model");
+const summaryOf = (text) => async (request) => ({
+  summary: text,
+  firstKeptEntryId: request.event.preparation.firstKeptEntryId,
+  tokensBefore: request.event.preparation.tokensBefore,
+  details: {},
+});
+
+test("the notice and the failure name the model that was asked, even when the chat model changes during the compaction", async (t) => {
+  const native = await fixture(t, { mode: "rpc" });
+  assert.equal(await native.compactWith(), undefined);
+  native.context.model = OTHER;
+  await native.saved();
+  assert.deepEqual(native.notified, [[`Compaction summary written by ${CHAT}, the chat model (Pi's own summary).`, "info"]]);
+
+  const failing = await fixture(t, { mode: "rpc" });
+  await writeUser(failing, { version: 2, default: REPLACEMENT });
+  failing.adapter.behavior = async () => {
+    failing.context.model = OTHER;
+    throw new Error("network");
+  };
+  await failing.compactWith();
+  assert.deepEqual(failing.notified, [[refused(`the request to ${CHAT} failed`), "error"]]);
+});
+
+test("a virtual chat model is named as a route, not as the model that wrote", async (t) => {
+  const fx = await fixture(t, { mode: "rpc" });
+  fx.context.model = fakeModel("router", "auto", { api: "pi-virtual" });
+  await fx.compactWith();
+  await fx.saved();
+  assert.deepEqual(fx.notified, [["Compaction summary written by the route router/auto, the chat model (Pi's own summary).", "info"]]);
+});
+
+test("a successful compaction clears the failure line in rpc even after the extension was loaded again", async (t) => {
+  const fx = await fixture(t, { mode: "rpc" });
+  await fx.compactWith();
+  await fx.saved();
+  assert.deepEqual(fx.statuses, [[COMPACT_FAILURE_STATUS_KEY, undefined]]);
+});
+
+test("a summary pi could not save is reported, the extension's and another's alike", async (t) => {
+  const fx = await fixture(t, { mode: "rpc" });
+  await writeUser(fx, { version: 2, default: REPLACEMENT });
+  await fx.compactWith();
+  await fx.failed("Compaction failed: ENOSPC: no space left on device, write", true);
+  assert.deepEqual(fx.notified, [["No compaction summary was stored: the summary could not be saved. Pi's error message shows the cause.", "error"]]);
+  assert.deepEqual(fx.statuses, [[COMPACT_FAILURE_STATUS_KEY, "Compaction failed: the summary could not be saved"]]);
+});
+
+test("pi's own failure says what kind it was, with the configured model's reason first, and repeats no provider text", async (t) => {
+  const causes = [
+    ["Summarization failed: generation hit the token cap and the summary is incomplete", "its reply was cut off at the token limit"],
+    ["Turn prefix summarization attempted to call a tool", "its reply tried to call a tool"],
+    ["No API key found for chat.", "no usable sign-in or API key"],
+    ["ENOSPC: no space left on device, write", "the summary could not be saved"],
+    ["Summarization failed: 500 secret-token", "the request failed"],
+  ];
+  for (const [errorMessage, cause] of causes) {
+    const fx = await fixture(t, { mode: "rpc" });
+    await fx.compactWith();
+    await fx.failed(`Compaction failed: ${errorMessage}`);
+    const why = `Pi's own summary by ${CHAT} failed (${cause})`;
+    assert.deepEqual(fx.notified, [[`No compaction summary was written: ${why}. The chat is unchanged. Pi's error message shows the details.`, "error"]]);
+    assert.deepEqual(fx.statuses, [[COMPACT_FAILURE_STATUS_KEY, `Compaction failed: ${why}`]]);
+  }
+
+  const both = await fixture(t, { mode: "rpc" });
+  await writeUser(both, { version: 2, default: specified("ghost/missing", { failurePolicy: "native" }) });
+  await both.compactWith();
+  await both.failed("Compaction failed: Summarization failed: overloaded");
+  assert.deepEqual(both.statuses, [[COMPACT_FAILURE_STATUS_KEY, `Compaction failed: ${UNAVAILABLE}, and Pi's own summary by ${CHAT} failed (the request failed)`]]);
+});
+
+test("print and json stay silent even when a host has bound a UI to them", async (t) => {
+  for (const mode of ["print", "json"]) {
+    const fx = await fixture(t, { mode, hasUI: true });
+    await writeUser(fx, { version: 2, default: specified("ghost/missing") });
+    await fx.compactWith();
+    await writeUser(fx, { version: 2, default: REPLACEMENT });
+    await fx.saved(await fx.compactWith());
+    assert.deepEqual([fx.notified, fx.statuses, fx.widgets], [[], [], []], mode);
+  }
+});
+
+test("a replacement summary that is too long once its recovery section is added is refused", async (t) => {
+  const fx = await fixture(t, { mode: "rpc" });
+  await writeUser(fx, { version: 2, default: REPLACEMENT });
+  fx.adapter.behavior = summaryOf("x".repeat(MAX_REPLACEMENT_SUMMARY_CHARS - 1));
+  assert.deepEqual(await fx.compactWith(), { cancel: true });
+  assert.deepEqual(fx.notified.at(-1), [refused(`${CHAT} wrote no summary: the summary was over the length limit`), "error"]);
+});
+
+test("a failed idle compaction is reported once, without the provider's text", async (t) => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  t.after(() => mock.timers.reset());
+  const fx = await fixture(t, { mode: "rpc" });
+  await writeUser(fx, { version: 2, default: { idle: { afterIdleMinutes: 1, minContextTokens: 1 } } });
+  await fx.pi.handlers.get("agent_end")({ type: "agent_end" }, fx.context);
+  mock.timers.tick(ONE_IDLE_PERIOD);
+  await fx.compactWith();
+  const error = "Compaction failed: Summarization failed: 500 secret-token";
+  await fx.failed(error);
+  fx.context.compact.mock.calls[0].arguments[0].onError(new Error(error));
+  assert.equal(fx.notified.filter(([, level]) => level !== "info").length, 1);
+  assert.equal(JSON.stringify(fx.notified).includes("secret-token"), false);
 });

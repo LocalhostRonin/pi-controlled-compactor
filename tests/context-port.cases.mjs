@@ -178,7 +178,6 @@ test("no handler or command but the idle timer reaches the context's compact", a
   assert.equal(pi.entries.length, 2);
 });
 
-// Goal 3 of the writer-notice ask: json and print runs print nothing of ours.
 test("the idle report reaches the user's UI, prints nothing without one, and survives a UI that throws", async (t) => {
   mock.timers.enable({ apis: ["setTimeout"] });
   t.after(() => mock.timers.reset());
@@ -270,10 +269,12 @@ test("the scheduler reports a failed idle compaction, stays quiet on a cancellat
   const failing = schedulerFixture(POLICY);
   await failing.schedule();
   mock.timers.tick(ONE_IDLE_PERIOD);
-  const [request] = failing.compact.mock.calls[0].arguments;
-  request.onError(new Error("Compaction cancelled"));
+  failing.compact.mock.calls[0].arguments[0].onError(new Error("Compaction cancelled"));
+  await failing.schedule();
+  mock.timers.tick(ONE_IDLE_PERIOD);
+  const [request] = failing.compact.mock.calls[1].arguments;
   request.onError(new Error("model unavailable"));
-  assert.deepEqual(failing.reports.slice(1), [["Idle compaction failed: model unavailable", "warning"]]);
+  assert.deepEqual(failing.reports.filter(([, level]) => level === "warning"), [["Idle compaction failed: model unavailable", "warning"]]);
   request.onComplete();
   assert.equal(failing.scheduler.consumeIdleTrigger(), false);
 

@@ -66,8 +66,9 @@ export function createIdleCompactScheduler<Session extends IdlePort>(options: Id
           pendingIdleCompact = false;
         },
         onError: (error) => {
+          const hookNeverRan = pendingIdleCompact;
           pendingIdleCompact = false;
-          if (isFailClosedCancellation(error)) return;
+          if (!hookNeverRan || isFailClosedCancellation(error)) return;
           options.report(session, `Idle compaction failed: ${error.message.slice(0, MAX_REPORTED_ERROR_CHARS)}`, "warning");
         },
       });

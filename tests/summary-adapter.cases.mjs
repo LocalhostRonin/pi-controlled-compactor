@@ -217,7 +217,6 @@ test("pi's own prompt runs against the chosen model and comes back with its file
   assert.equal(session.completed.length, 0);
 });
 
-// The request must ask for each of these to be kept, whichever prompt writes the summary and beside what the user typed.
 const MUST_KEEP = [/goals/, /constraints/, /verified facts/, /exact file paths/, /open items/, /context-evidence:<sha256> reference/];
 
 test("both prompts ask the summarizer to keep what a later turn needs, without replacing what /compact was given", async () => {
@@ -231,13 +230,12 @@ test("both prompts ask the summarizer to keep what a later turn needs, without r
   const replacement = summarizer();
   await promptSummaryAdapter.summarize(request(replacement, { event }));
   const [own] = replacement.completed;
-  const requests = [
-    ...native.streamed.map(({ request: sent }) => sent.messages.at(-1).content[0].text),
-    `${own.request.systemPrompt}\n${own.request.messages[0].content[0].text}`,
-  ];
-  for (const text of requests) {
+  const [history, turnPrefix] = native.streamed.map(({ request: sent }) => sent.messages.at(-1).content[0].text);
+  for (const text of [history, `${own.request.systemPrompt}\n${own.request.messages[0].content[0].text}`]) {
     for (const wanted of [...MUST_KEEP, /focus on risks/]) assert.match(text, wanted);
   }
+  // Pi decides which requests get /compact's text (0.87.1 leaves the turn prefix out); ours travels with it.
+  for (const wanted of MUST_KEEP) assert.equal(wanted.test(turnPrefix), /focus on risks/.test(turnPrefix), String(wanted));
 });
 
 test("pi's prompt carries the earlier compaction's files, and asks a reasoning model to reason at the summarizer's level", async () => {
@@ -369,4 +367,14 @@ test("only a summary with exactly one split marker is labelled, so a quoted mark
   assert.equal(plain.includes("[HISTORY]"), true);
   assert.equal(plain.includes("[TURN_PREFIX]"), true);
   assert.equal(plain.match(/\[HISTORY\]/g).length, 1);
+});
+
+test("a reply that is only a recovery section is no summary, from either prompt and from either part of a split turn", async () => {
+  const block = assistantResponse("<context-recovery>\nnothing else\n</context-recovery>");
+  await assert.rejects(promptSummaryAdapter.summarize(request(summarizer({ completions: [block] }))), { message: `${REPLACEMENT_REFUSAL} was empty` });
+  const split = compactEvent({ preparation: preparation({ isSplitTurn: true, turnPrefixMessages: [{ role: "user", content: "the long turn", timestamp: 2 }] }) });
+  for (const streams of [[block, assistantResponse("the turn")], [assistantResponse("the history"), block]]) {
+    const session = summarizer({ streams: [...streams] });
+    await assert.rejects(summarizeWithPiPrompt(request(session, { event: split, summarizer: specified("other/summarizer") })), { message: `${PI_PROMPT_REFUSAL} was empty` });
+  }
 });

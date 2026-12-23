@@ -52,7 +52,7 @@ class PiSession {
     ];
     const env = [
       `PI_CODING_AGENT_DIR=${this.agentDir}`, "PI_OFFLINE=1", "PI_SKIP_VERSION_CHECK=1", "PI_TELEMETRY=0",
-      "PSC_E2E_SUMMARY_DELAY_MS=2500",
+      "PSC_E2E_SUMMARY_DELAY_MS=2500", `PSC_E2E_REQUEST_LOG=${join(this.dir, "summary-requests.log")}`,
     ];
     const quoted = [piBin, ...args].map((arg) => `'${arg.replaceAll("'", "'\\''")}'`).join(" ");
     tmux("new-session", "-d", "-s", this.tmuxName, "-x", "160", "-y", "50", "-c", this.cwd, `env ${env.join(" ")} ${quoted}`);
@@ -111,6 +111,15 @@ class PiSession {
 
   messages(role) {
     return this.entries().filter((item) => item.type === "message" && item.message.role === role);
+  }
+
+  summaryRequests() {
+    const log = join(this.dir, "summary-requests.log");
+    return existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
+  }
+
+  modelChanges() {
+    return this.entries().filter((item) => item.type === "model_change" || item.type === "thinking_level_change");
   }
 
   compactions() {
@@ -215,12 +224,17 @@ const scenarios = {
     pi.writeConfig({ version: 2, default: { summarizer: { mode: "specified", models: ["e2e-summary/broken"] } } });
     await pi.start();
     await seed(pi);
+    const modelChanges = pi.modelChanges().length;
     await pi.type("/compact");
     await pi.waitForPane((pane) => pane.includes("Configured compaction could not produce a summary"), "the fail-closed notice");
     await delay(1_000);
     assert(pi.compactions().length === 0, "a failed configured compaction writes no entry and no native fallback");
     const failure = "Compaction failed: e2e-summary/broken wrote no summary: the request ended with an error";
     await pi.prompt("third synthetic prompt gamma");
+    assert(pi.summaryRequests().join() === "e2e-summary/broken", `only the listed model is asked, got ${pi.summaryRequests()}`);
+    assert(pi.modelChanges().length === modelChanges, "a failed compaction changes no model or thinking level");
+    const reply = pi.messages("assistant").at(-1).message;
+    assert(reply.provider === "e2e-chat" && reply.model === "chat", `the chat stays on its model, got ${reply.provider}/${reply.model}`);
     assert(pi.shows(failure), "the failure line stays while the chat goes on");
     assert(!pi.shows("e2e provider failure"), "provider text is not repeated");
     pi.writeConfig(summarizedBy("e2e-summary/summary"));

@@ -1,8 +1,7 @@
 import { CONFIG_VERSION, DEFAULT_SETTINGS } from "./config-schema.ts";
-import type { ConfigFile, ConfigLayer, ProjectConfigFile, ResolvedSettings, SessionEntry, Summarizer } from "./config-schema.ts";
-import { ContextWindow } from "./context-window.ts";
+import type { ConfigFile, ConfigLayer, ProjectConfigFile, SessionEntry, Summarizer } from "./config-schema.ts";
 
-export type ResolvedIdle = ResolvedSettings["idle"];
+export type ResolvedIdle = Required<NonNullable<ConfigLayer["idle"]>>;
 
 export interface ModelRef {
   provider: string;
@@ -30,8 +29,6 @@ const present = <T>(value: T | undefined): value is T => value !== undefined;
 
 const own = <T>(map: Readonly<Record<string, T>> | undefined, key: string): T | undefined =>
   map !== undefined && Object.hasOwn(map, key) ? map[key] : undefined;
-
-const fractionOf = (fraction: number, window: ContextWindow): number => Math.max(1, Math.floor(fraction * ContextWindow.tokensOf(window)));
 
 const sessionOf = (config: LoadedConfig, selection: Selection): SessionEntry | undefined =>
   selection.sessionId === undefined ? undefined : own(config.user.sessions, selection.sessionId);
@@ -94,25 +91,4 @@ export function describeIdleSource(config: LoadedConfig, model: ModelRef | undef
   return sourcedLayersFor(config, model, selection)
     .filter(({ layer }) => layer.idle !== undefined)
     .at(-1)?.source;
-}
-
-export function resolveSettings(config: LoadedConfig, model: ModelRef, window: ContextWindow, selection: Selection = {}): ResolvedSettings {
-  const layers = layersFor(config, model, selection);
-  return {
-    summarizer: summarizerOf(layers),
-    limits: {
-      hard: highest(layers, (layer) => layer.limits?.hard) ?? fractionOf(DEFAULT_SETTINGS.hardFractionOfWindow, window),
-      softGap: highest(layers, (layer) => layer.limits?.softGap) ?? DEFAULT_SETTINGS.softGap,
-      endOfTurn: highest(layers, (layer) => layer.limits?.endOfTurn) ?? DEFAULT_SETTINGS.endOfTurn,
-    },
-    due: {
-      maxTurns: highest(layers, (layer) => layer.due?.maxTurns) ?? DEFAULT_SETTINGS.due.maxTurns,
-      notice: highest(layers, (layer) => layer.due?.notice) ?? DEFAULT_SETTINGS.due.notice,
-    },
-    compactNow: {
-      minContext: highest(layers, (layer) => layer.compactNow?.minContext) ?? fractionOf(DEFAULT_SETTINGS.compactNowMinFractionOfWindow, window),
-    },
-    idle: idleOf(layers),
-    memoryDir: sessionOf(config, selection)?.memoryDir ?? config.project.memoryDir ?? config.user.memoryDir ?? DEFAULT_SETTINGS.memoryDir,
-  };
 }

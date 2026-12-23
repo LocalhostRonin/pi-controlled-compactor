@@ -201,11 +201,26 @@ const scenarios = {
       (pane) => /configuration is invalid: .*not valid JSON \(line \d+, column \d+\)/.test(pane.replace(/\s+/g, " ")),
       "the config diagnostic",
     );
+    await pi.waitForPane((pane) => pane.replace(/\s+/g, " ").includes("Compaction cancelled"), "Pi's own cancellation notice");
     assert(pi.compactions().length === 0, "a broken config cancels compaction");
     await pi.type("/compact-profile native");
     await pi.waitForPane((pane) => pane.includes("compaction now uses Pi's native behavior"), "the native override notice");
     const compaction = await compactAndWait(pi);
     assert(compaction.fromHook === false, "the session native override reaches Pi's own compaction despite the broken file");
+  },
+
+  async "unknown-setting-refused"(pi) {
+    pi.writeConfig({ version: 2, default: { unknownSetting: { hard: 100_000 }, idle: { enabled: true, afterIdleMinutes: 30 } } });
+    await pi.start();
+    await seed(pi);
+    await pi.type("/compact");
+    // The TUI wraps long notices, so compare with whitespace collapsed.
+    await pi.waitForPane(
+      (pane) => /configuration is invalid: .*has unknown field "unknownSetting"/.test(pane.replace(/\s+/g, " ")),
+      "the unknown-field diagnostic naming unknownSetting",
+    );
+    await pi.waitForPane((pane) => pane.replace(/\s+/g, " ").includes("Compaction cancelled"), "Pi's own cancellation notice");
+    assert(pi.compactions().length === 0, "a file naming an unknown setting cancels compaction");
   },
 
   async "threshold-auto-compaction"(pi) {

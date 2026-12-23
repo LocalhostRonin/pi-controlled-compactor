@@ -160,11 +160,9 @@ A `summarizer` has a `mode` and, depending on it, more fields:
 A `same-model` summarizer with no `prompt` does not intercept compaction: Pi compacts as usual, so a
 `thinkingLevel` or `failurePolicy` on its own changes nothing. It only adjusts a summarizer that runs.
 
-The file also accepts `limits`, `due`, `compactNow` (in any layer), `memoryDir`, and a `sessions` table in the user
-file. This release checks `limits`, `due`, `compactNow` and `memoryDir` and does not act on them yet. In a `sessions`
-entry, the `overrides` layer does apply to that session, for `summarizer` and `idle`, at position 2 of the
-[precedence](#precedence) below. The entry's `label`, `memoryDir` and `replacedBy` are checked and not acted on. Any
-other key is refused.
+The file also accepts a `sessions` table in the user file. Each entry has one key, `overrides`, which applies to that
+session for `summarizer` and `idle`, at position 2 of the [precedence](#precedence) below. Any key the file does not
+define is refused, and the message names it.
 
 ### Precedence
 

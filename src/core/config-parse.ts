@@ -4,7 +4,6 @@ import { Value } from "typebox/value";
 import {
   ConfigFileSchema,
   ConfigFileShapeSchema,
-  NOTICE_PLACEHOLDERS,
   PATTERNS,
   ProjectConfigFileSchema,
   ProjectConfigFileShapeSchema,
@@ -44,9 +43,7 @@ const MAP_KEY_PHRASES: Readonly<Record<string, string>> = {
 const PATTERN_PHRASES: Readonly<Record<string, string>> = {
   [PATTERNS.model]: "an exact provider/modelId string",
   [PATTERNS.sessionId]: SESSION_ID_PHRASE,
-  [PATTERNS.nonEmpty]: "a non-empty string",
   [PATTERNS.prompt]: `a non-empty string whose placeholders are only ${placeholders(PROMPT_PLACEHOLDERS)}`,
-  [PATTERNS.notice]: `a non-empty string whose placeholders are only ${placeholders(NOTICE_PLACEHOLDERS)}`,
 };
 
 const MODES = SummarizerSchema.anyOf.map((branch) => branch.properties.mode.const);

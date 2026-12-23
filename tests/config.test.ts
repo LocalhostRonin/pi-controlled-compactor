@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parseConfig } from "../src/core/config-parse.ts";
 import { EMPTY_CONFIG, hasProfile, resolveIdle, resolveSummarizer } from "../src/core/config-resolve.ts";
-import type { LoadedConfig, ModelRef } from "../src/core/config-resolve.ts";
-import type { ConfigFile, ResolvedSettings } from "../src/core/config-schema.ts";
+import type { LoadedConfig, ModelRef, ResolvedIdle } from "../src/core/config-resolve.ts";
+import type { ConfigFile } from "../src/core/config-schema.ts";
 import { getSessionProfile, SESSION_PROFILE_ENTRY } from "../src/core/session-profile.ts";
 import { loadConfig } from "../src/store/config-files.ts";
 
@@ -30,7 +30,7 @@ const refusals = (value: unknown): string[] => {
 const specified = (model: string, rest: object = {}) => ({ summarizer: { mode: "specified", models: [model], ...rest } });
 const sameModel = (rest: object) => ({ summarizer: { mode: "same-model", ...rest } });
 
-const policy = (idle: ResolvedSettings["idle"]) => (idle.enabled ? { afterIdleMinutes: idle.afterIdleMinutes, minContextTokens: idle.minContextTokens } : undefined);
+const policy = (idle: ResolvedIdle) => (idle.enabled ? { afterIdleMinutes: idle.afterIdleMinutes, minContextTokens: idle.minContextTokens } : undefined);
 
 describe("compaction configuration", () => {
   it("leaves an absent configuration native and takes the summarizer whole from the highest layer", () => {

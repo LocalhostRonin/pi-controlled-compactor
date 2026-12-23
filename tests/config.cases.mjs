@@ -277,7 +277,7 @@ test("providers and a session's own overrides are named as sources too, and the 
   const providers = { project: file({ providers: { chat: idle({ enabled: true }) } }), user: file({ providers: { chat: idle({ enabled: true }) } }) };
   assert.equal(describeIdleSource(providers, MODEL), "project providers.chat");
   assert.equal(describeIdleSource({ project: EMPTY_CONFIG, user: providers.user }, MODEL), "providers.chat");
-  const session = { project: EMPTY_CONFIG, user: file({ models: { [CHAT]: idle({ enabled: true }) }, sessions: { s1: { label: "one", memoryDir: "dir", overrides: idle({ afterIdleMinutes: 3 }) } } }) };
+  const session = { project: EMPTY_CONFIG, user: file({ models: { [CHAT]: idle({ enabled: true }) }, sessions: { s1: { overrides: idle({ afterIdleMinutes: 3 }) } } }) };
   assert.equal(describeIdleSource(session, MODEL, { sessionId: "s1" }), "session overrides");
   assert.equal(describeIdleSource(session, MODEL, { sessionId: "other" }), `models.${CHAT}`);
   const nativeDefault = { project: file({ default: native }), user: file({ default: idle({ enabled: true }) }) };

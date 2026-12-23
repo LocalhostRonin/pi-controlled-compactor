@@ -176,7 +176,7 @@ test("a file written for an older release cancels compaction and says how to rew
 
 test("the session's own overrides in the user file apply to the session pi names, and to no other", async (t) => {
   const fx = await fixture(t);
-  const enrolled = { label: "notes", memoryDir: "notes-memory", overrides: sameModel({ prompt: "summarize {{conversation}}" }) };
+  const enrolled = { overrides: sameModel({ prompt: "summarize {{conversation}}" }) };
   await writeUser(fx, { version: 2, sessions: { "session-1": enrolled, "session-2": { ...enrolled, overrides: specified("ghost/missing") } } });
   await fx.compactWith();
   assert.equal(fx.adapterRequests.length, 1, "this session's override sets a replacement prompt");

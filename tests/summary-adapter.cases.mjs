@@ -7,6 +7,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { promptSummaryAdapter, summarizeWithPiPrompt } from "../src/pi/summary-adapter.ts";
+import { VERSION } from "@earendil-works/pi-coding-agent";
 import { CompactInputBudgetError, MAX_REPLACEMENT_SUMMARY_CHARS, REPLACEMENT_SYSTEM_PROMPT, SPLIT_TURN_MARKER } from "../src/core/summary.ts";
 import { abortedSignal, assistantResponse, compactEvent, fakeModel, preparation, usage } from "./compaction-fakes.ts";
 
@@ -234,8 +235,8 @@ test("both prompts ask the summarizer to keep what a later turn needs, without r
   for (const text of [history, `${own.request.systemPrompt}\n${own.request.messages[0].content[0].text}`]) {
     for (const wanted of [...MUST_KEEP, /focus on risks/]) assert.match(text, wanted);
   }
-  // Pi decides which requests get /compact's text (0.87.1 leaves the turn prefix out); ours travels with it.
-  for (const wanted of MUST_KEEP) assert.equal(wanted.test(turnPrefix), /focus on risks/.test(turnPrefix), String(wanted));
+  // Pi 0.87.1, the oldest release CI runs, gives the turn prefix request none of /compact's text.
+  for (const wanted of [...MUST_KEEP, /focus on risks/]) assert.equal(wanted.test(turnPrefix), VERSION !== "0.87.1", String(wanted));
 });
 
 test("pi's prompt carries the earlier compaction's files, and asks a reasoning model to reason at the summarizer's level", async () => {
@@ -377,4 +378,13 @@ test("a reply that is only a recovery section is no summary, from either prompt 
     const session = summarizer({ streams: [...streams] });
     await assert.rejects(summarizeWithPiPrompt(request(session, { event: split, summarizer: specified("other/summarizer") })), { message: `${PI_PROMPT_REFUSAL} was empty` });
   }
+});
+
+test("a recovery section a reply copied back is removed from both parts of a split turn", async () => {
+  const echoed = (body) => assistantResponse(`${body}\n\n<context-recovery>\nan earlier section\n</context-recovery> `);
+  const split = compactEvent({ preparation: preparation({ isSplitTurn: true, turnPrefixMessages: [{ role: "user", content: "the long turn", timestamp: 2 }] }) });
+  const session = summarizer({ streams: [echoed("the history"), echoed("the turn")] });
+  const { summary } = await summarizeWithPiPrompt(request(session, { event: split, summarizer: specified("other/summarizer") }));
+  assert.match(summary, /the history[\s\S]*the turn/);
+  assert.doesNotMatch(summary, /context-recovery|an earlier section/);
 });

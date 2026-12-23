@@ -316,14 +316,16 @@ test("a result that is empty or moves pi's boundary is refused, and one that kee
   await writeUser(fx, { version: 2, default: sameModel({ prompt: "summarize {{conversation}}" }) });
   const base = { summary: "ok", firstKeptEntryId: "keep-1", tokensBefore: 128 };
   const outcomes = [];
-  for (const changed of [{ summary: " \n " }, { firstKeptEntryId: "keep-2" }, { tokensBefore: 129 }, {}]) {
+  const onlyRecovery = { summary: "<context-recovery>\nnothing else\n</context-recovery>" };
+  for (const changed of [{ summary: " \n " }, onlyRecovery, { firstKeptEntryId: "keep-2" }, { tokensBefore: 129 }, {}]) {
     fx.adapter.behavior = async () => ({ ...base, ...changed });
     outcomes.push(await fx.compactWith());
   }
-  assert.deepEqual(outcomes.slice(0, 3), [{ cancel: true }, { cancel: true }, { cancel: true }]);
-  assert.ok(outcomes[3].compaction.summary.startsWith("ok\n\n"));
+  assert.deepEqual(outcomes.slice(0, 4), [{ cancel: true }, { cancel: true }, { cancel: true }, { cancel: true }]);
+  assert.ok(outcomes[4].compaction.summary.startsWith("ok\n\n"));
   const failure = [refused(`the request to ${CHAT} failed`), "error"];
-  assert.deepEqual(fx.notified, [failure, failure, failure]);
+  const empty = [refused(`${CHAT} wrote no summary: the reply was empty`), "error"];
+  assert.deepEqual(fx.notified, [empty, empty, failure, failure]);
 });
 
 test("an adapter that throws cancels with a message that fits the failure, and says nothing once compaction is cancelled", async (t) => {

@@ -92,7 +92,7 @@ function validateResult(
   event: SessionBeforeCompactEvent,
   result: Awaited<ReturnType<typeof summarizeWithPiPrompt>>,
 ): void {
-  if (!result.summary.trim()) throw new Error("Compact summary was empty");
+  if (!stripRecoveryBlocks(result.summary).trim()) throw new SummaryRejected("Compact summary was empty", "the reply was empty");
   if (result.firstKeptEntryId !== event.preparation.firstKeptEntryId) {
     throw new Error("Compact adapter changed firstKeptEntryId; refusing an unsafe compaction boundary");
   }

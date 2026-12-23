@@ -1,8 +1,3 @@
-/**
- * The section every plugin summary ends with: the newest compacted user messages word for word, oldest first, without
- * duplicates, at most 1,000 characters each and 8,000 in total, plus the transcript path.
- */
-
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -100,4 +95,9 @@ test("a message deleted or edited afterwards is listed as it now reads, and the 
     edit("3", { content: "water on Sundays" }),
   ];
   assert.deepEqual(compactedUserMessages(branch, "9"), ["use the north bed", "water on Sundays"]);
+});
+
+test("a section is removed even when spaces follow one of its tags", () => {
+  const summary = "before\n\n<context-recovery> \nold\n</context-recovery>\t\nafter";
+  assert.equal(stripRecoveryBlocks(summary), "before\nafter");
 });

@@ -4,7 +4,7 @@ export const RECOVERY_MESSAGE_CHARS = 1_000;
 export const RECOVERY_TOTAL_CHARS = 8_000;
 
 const CUT_MARK = " [cut]";
-const BLOCK = /\n*^<context-recovery>$[\s\S]*?^<\/context-recovery>$/gm;
+const BLOCK = /\n*^<context-recovery>[ \t]*$[\s\S]*?^<\/context-recovery>[ \t]*$/gm;
 
 export interface BranchEntry {
   id: string;

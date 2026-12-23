@@ -175,8 +175,8 @@ export async function summarizeWithPiPrompt(request: CustomSummaryRequest): Prom
     const originalResult = resultStream.result.bind(resultStream);
     resultStream.result = async () => {
       const response = await originalResult();
-      assertFinalResponse(response, "Pi-prompt");
-      return response;
+      const text = assertFinalResponse(response, "Pi-prompt");
+      return { ...response, content: [{ type: "text" as const, text }] };
     };
     return resultStream;
   };

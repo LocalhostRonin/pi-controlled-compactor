@@ -82,7 +82,7 @@ export interface OfflineCompactionHarness {
 }
 
 /**
- * Build a real Pi 0.87.x AgentSession with in-memory history/settings and the
+ * Build a real Pi AgentSession with in-memory history/settings and the
  * package's deterministic faux provider. No user Pi directory or live provider
  * credential is read, and all auth/stream behavior remains offline.
  */

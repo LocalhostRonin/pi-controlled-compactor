@@ -6,6 +6,22 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- One line after every saved compaction, in the terminal UI and RPC hosts, naming the model that wrote the summary,
+  Pi's own summaries included.
+- A `Compaction failed: ...` status line that stays in the chat until a compaction succeeds, also when Pi's own
+  summary fails.
+- One `<context-recovery>` section at the end of every summary this extension writes: the transcript path, the newest
+  compacted user messages word for word and the writer's name.
+- The summarizer is asked to keep goals, constraints, verified facts, exact paths, open items and
+  `context-evidence:<sha256>` references.
+
+### Changed
+- Built and tested against Pi 1.11.0.
+- Failure notices say why. With `failurePolicy: "native"` the fallback is reported after Pi's summary is saved,
+  in the line that names its writer.
+- Nothing is printed to stderr in JSON and print runs.
+
 ### Removed
 - The typed pipeline, the built-in `deterministic-facts` reducer and custom reducers. `pipeline` is no longer a
   config key: a profile that contains it is rejected as an unknown field, and compaction is canceled until the key is

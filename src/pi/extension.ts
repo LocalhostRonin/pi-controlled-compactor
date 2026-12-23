@@ -2,7 +2,7 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createCompactor, resolveIdlePolicy } from "./compactor.ts";
 import type { CommandPort, SessionPort } from "./compactor.ts";
-import { reportConfiguredFailure } from "./diagnostic.ts";
+import { notifyPerson } from "./diagnostic.ts";
 import { createIdleCompactScheduler } from "./idle-compact.ts";
 import type { CompactCapability } from "./idle-compact.ts";
 import { promptSummaryAdapter } from "./summary-adapter.ts";
@@ -30,6 +30,9 @@ export function sessionPortOf(context: ExtensionContext): SessionPort {
     setStatus: (key, text) => {
       context.ui.setStatus(key, text);
     },
+    setWidget: (key, lines) => {
+      context.ui.setWidget(key, lines);
+    },
     isIdle: () => context.isIdle(),
     hasPendingMessages: () => context.hasPendingMessages(),
     getContextUsage: () => context.getContextUsage(),
@@ -39,6 +42,7 @@ export function sessionPortOf(context: ExtensionContext): SessionPort {
     sessionId: () => context.sessionManager.getSessionId(),
     isProjectTrusted: () => context.isProjectTrusted(),
     customEntries: () => context.sessionManager.getBranch().filter((entry) => entry.type === "custom"),
+    transcriptPath: () => context.sessionManager.getSessionFile(),
     summarizer: summarizerPortOf(context),
   };
 }
@@ -66,18 +70,20 @@ export function registerControlledCompactor(
   const agentDir = options.agentDir ?? getAgentDir();
   const idle = createIdleCompactScheduler<SessionPort>({
     resolve: (session) => resolveIdlePolicy(agentDir, session),
-    report: reportConfiguredFailure,
+    report: notifyPerson,
   });
   const compactor = createCompactor({ agentDir, adapter, idle });
 
   pi.on("session_before_compact", (event, context) => compactor.beforeCompact(event, sessionPortOf(context)));
-  pi.on("session_compact", (_event, context) => compactor.afterCompact(sessionPortOf(context)));
-  pi.on("session_compact_failed", (_event, context) => compactor.afterCompactFailed(sessionPortOf(context)));
+  pi.on("session_compact", (event, context) => compactor.afterCompact(event, sessionPortOf(context)));
+  pi.on("session_compact_failed", (event, context) => compactor.afterCompactFailed(event, sessionPortOf(context)));
   pi.on("session_shutdown", (_event, context) => compactor.afterShutdown(sessionPortOf(context)));
 
   pi.on("agent_end", (_event, context) => idle.schedule(sessionPortOf(context), compactCapabilityOf(context)));
   pi.on("agent_start", () => idle.cancel());
-  pi.on("input", () => idle.cancel());
+  pi.on("input", (_event, context) => {
+    compactor.afterInput(sessionPortOf(context));
+  });
   pi.on("model_select", () => idle.cancel());
 
   pi.registerCommand("compact-profile", {

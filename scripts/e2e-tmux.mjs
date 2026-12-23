@@ -94,6 +94,11 @@ class PiSession {
     throw new Error(`timed out waiting for ${what}`);
   }
 
+  // The TUI wraps long notices, so their text is compared with whitespace collapsed.
+  shows(text) {
+    return this.pane().replace(/\s+/g, " ").includes(text);
+  }
+
   waitForPane(check, what, timeoutMs) {
     return this.waitFor(() => (check(this.pane()) ? true : undefined), what, timeoutMs);
   }
@@ -146,6 +151,9 @@ async function compactAndWait(pi) {
   return pi.waitFor(() => pi.compactions()[before], "a compaction entry");
 }
 
+const summarizedBy = (model) => ({ version: 2, default: { summarizer: { mode: "specified", models: [model] } } });
+const occurrences = (text, part) => text.split(part).length - 1;
+
 /** Scenario-specific Pi settings and chat model; the rest use the defaults. */
 const scenarioOptions = {
   "threshold-auto-compaction": { model: "e2e-chat/small", settings: { reserveTokens: 5_000 } },
@@ -159,6 +167,7 @@ const scenarios = {
     assert(compaction.fromHook === false, "zero-config compaction must be Pi's own (fromHook false)");
     assert(compaction.summary.includes("E2E-NATIVE-SUMMARY from e2e-chat/chat"), "native summary comes from the chat model");
     assert(!pi.sawStatus, "no extension status in zero-config mode");
+    await pi.waitFor(() => pi.shows("Compaction summary written by e2e-chat/chat, the chat model (Pi's own summary)."), "the notice naming Pi's writer");
   },
 
   async "model-only-alternate-summarizer"(pi) {
@@ -176,9 +185,30 @@ const scenarios = {
       assert(compaction.summary.includes("[HISTORY]") && compaction.summary.includes("[TURN_PREFIX]"), "split-turn sections are labeled");
     }
     await pi.waitForPane((pane) => !pane.includes("Manual compact (summary)"), "the status to clear");
+    await pi.waitFor(() => pi.shows("Compaction summary written by e2e-summary/summary."), "the notice naming the writer");
+    assert(compaction.summary.endsWith("Summary written by e2e-summary/summary.\n</context-recovery>"), "the summary ends with the writer's name");
+    assert(compaction.summary.includes("> first synthetic prompt alpha"), "the compacted user message is quoted");
     await pi.prompt("third synthetic prompt gamma");
+    assert(!pi.shows("Compaction summary written by"), "the writer line goes with the next message");
     const last = pi.messages("assistant").at(-1).message;
     assert(last.provider === "e2e-chat" && last.model === "chat", `chat continues on e2e-chat/chat (got ${last.provider}/${last.model})`);
+  },
+
+  async "edited-model-name-and-rebuilt-recovery"(pi) {
+    pi.writeConfig(summarizedBy("e2e-summary/summary"));
+    await pi.start();
+    await seed(pi);
+    await compactAndWait(pi);
+    pi.writeConfig(summarizedBy("e2e-summary/second"));
+    await pi.prompt("third synthetic prompt gamma");
+    await pi.prompt("fourth synthetic prompt delta");
+    const compaction = await compactAndWait(pi);
+    assert(compaction.summary.includes("from e2e-summary/second"), "the edited name takes effect without a restart");
+    assert(occurrences(compaction.summary, "<context-recovery>") === 1, "exactly one recovery section after two compactions");
+    assert(compaction.summary.includes("> third synthetic prompt gamma"), "the section is rebuilt from what this run compacted");
+    const [transcript] = readdirSync(pi.sessionDir).filter((file) => file.endsWith(".jsonl"));
+    assert(compaction.summary.includes(join(pi.sessionDir, transcript)), "the section names the transcript");
+    await pi.waitFor(() => pi.shows("Compaction summary written by e2e-summary/second."), "the notice naming the new writer");
   },
 
   async "configured-failure-fails-closed"(pi) {
@@ -189,6 +219,13 @@ const scenarios = {
     await pi.waitForPane((pane) => pane.includes("Configured compaction could not produce a summary"), "the fail-closed notice");
     await delay(1_000);
     assert(pi.compactions().length === 0, "a failed configured compaction writes no entry and no native fallback");
+    const failure = "Compaction failed: e2e-summary/broken wrote no summary: the request ended with an error";
+    await pi.prompt("third synthetic prompt gamma");
+    assert(pi.shows(failure), "the failure line stays while the chat goes on");
+    assert(!pi.shows("e2e provider failure"), "provider text is not repeated");
+    pi.writeConfig(summarizedBy("e2e-summary/summary"));
+    await compactAndWait(pi);
+    await pi.waitFor(() => !pi.shows("Compaction failed:"), "the failure line to clear after a success");
   },
 
   async "broken-config-native-escape"(pi) {

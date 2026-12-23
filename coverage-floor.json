@@ -26,6 +26,16 @@
         "branches": { "uncovered": 0 },
         "functions": { "uncovered": 0 }
       },
+      "src/core/outcome.ts": {
+        "lines": { "uncovered": 0 },
+        "branches": { "uncovered": 0 },
+        "functions": { "uncovered": 0 }
+      },
+      "src/core/recovery.ts": {
+        "lines": { "uncovered": 0 },
+        "branches": { "uncovered": 0 },
+        "functions": { "uncovered": 0 }
+      },
       "src/core/session-profile.ts": {
         "lines": { "uncovered": 0 },
         "branches": { "uncovered": 0 },
@@ -112,6 +122,16 @@
         "functions": { "uncovered": 0 }
       },
       "src/core/context-window.ts": {
+        "lines": { "uncovered": 0 },
+        "branches": { "uncovered": 0 },
+        "functions": { "uncovered": 0 }
+      },
+      "src/core/outcome.ts": {
+        "lines": { "uncovered": 0 },
+        "branches": { "uncovered": 0 },
+        "functions": { "uncovered": 0 }
+      },
+      "src/core/recovery.ts": {
         "lines": { "uncovered": 0 },
         "branches": { "uncovered": 0 },
         "functions": { "uncovered": 0 }

@@ -1,12 +1,8 @@
 # pi-controlled-compactor
 
 Choose the model and the prompt [Pi](https://pi.dev) uses when it compacts a session, and optionally
-compact an idle session once its prompt cache has gone cold. Nothing else changes. With no configuration this
-extension does nothing at all: Pi compacts exactly as it always does.
-
-```bash
-pi install npm:pi-controlled-compactor
-```
+compact an idle session once its prompt cache has gone cold. With no configuration Pi compacts exactly as it
+always does, and the extension only says who wrote the summary. See [Install](#install).
 
 ## Why
 
@@ -21,7 +17,7 @@ current chat model and its built-in prompt. That is a good default, but sometime
   [Idle compaction](#idle-compaction) compacts the session while it sits idle after the cache has gone cold, so you
   come back to a short summary instead. Turn it on with `/compact-idle on`.
 
-pi-controlled-compactor does this **only inside compaction**. It never changes your chat model, thinking level, Pi's own
+pi-controlled-compactor works **only around compaction**. It never changes your chat model, thinking level, Pi's own
 trigger thresholds, tools, session history, `/tree` branch summaries or any other hook. The one trigger it adds,
 idle compaction, is off until you turn it on.
 
@@ -47,19 +43,26 @@ an ordinary Pi compaction entry.
 
 ## Requirements
 
-- Pi (`@earendil-works/pi-coding-agent`). Tested with 0.87.1 and 1.1.0; other versions are untested.
+- Pi (`@earendil-works/pi-coding-agent`). Tested with 1.11.0; other versions are untested.
 - Node.js 22.16 or newer.
 
 ## Install
 
+This version is not published to a package registry. Install it from a local copy of the repository:
+
 ```bash
-pi install npm:pi-controlled-compactor
+cd /absolute/path/to/pi-controlled-compactor
+npm ci
+npm run build
+pi install /absolute/path/to/pi-controlled-compactor
 ```
 
-Use `-l` to install into the current project (`.pi/settings.json`) instead of your personal settings, or try it
-for one run with `pi -e npm:pi-controlled-compactor`. Pin versions with `npm:pi-controlled-compactor@0.2.0`.
+Pi loads the built `dist/index.js` from that folder, so run `npm ci && npm run build` again after updating the
+copy, then restart Pi. Use `pi install -l` to install into the current project (`.pi/settings.json`) instead of
+your personal settings, or try it for one run with `pi -e /absolute/path/to/pi-controlled-compactor`.
 
-Nothing changes until you add a profile.
+Until you add a profile, the only change is the notice described under
+[After a compaction](#after-a-compaction).
 
 ## Quick start
 
@@ -224,6 +227,30 @@ A placeholder you leave out is appended in a labeled block when it has a value, 
 included. Unknown placeholders are rejected when the configuration is loaded. Read and modified files are appended as `<read-files>` and
 `<modified-files>` tags, like Pi does.
 
+## After a compaction
+
+In the terminal UI and in RPC hosts, every saved compaction is followed by one line naming the model that wrote
+the summary, including Pi's own summaries:
+
+```
+Compaction summary written by google/gemini-3.8-flash.
+Compaction summary written by openai-codex/gpt-6-astra, the chat model (Pi's own summary).
+```
+
+In the terminal UI the line sits above the input box until your next message or the next compaction; RPC hosts
+receive it as a notification. JSON and print runs show nothing.
+
+A summary written through this extension also carries two things Pi's own summaries do not:
+
+- **A request to keep what later turns need**: goals, constraints and permissions, verified facts and how they
+  were verified, exact paths, symbols and error messages, open items, and `context-evidence:<sha256>` references.
+  It is added to whatever you typed after `/compact`, or to the system prompt of a
+  [replacement prompt](#replacement-prompt).
+- **One recovery section** at the end, between `<context-recovery>` tags: the path of the session transcript, the
+  newest compacted user messages word for word (oldest first, without duplicates, at most 1,000 characters each and
+  8,000 in total), and the name of the model that wrote the summary. It is rebuilt on every compaction, from the
+  active branch, and the previous one is removed before the summarizer sees the previous summary.
+
 ## Idle compaction
 
 Off unless configured. Provider prompt caches expire after a period without requests. After that, the next turn
@@ -295,16 +322,19 @@ of context. One idle period compacts at most once. Print and JSON runs never sch
 A configured compaction is rejected when the summarizer returns no text, stops because of a length limit, errors,
 is aborted or tries to call a tool. A partial summary is never stored.
 
-- **`failurePolicy: "fail"` (default).** Compaction is canceled and a short notice explains why. Pi does not
-  silently fall back to its native summarizer, because that would send your history to a model you did not choose
-  for compaction. Pi reports this cancellation as `aborted` in `session_compact_failed`; the public hook result has
-  no way to report an error message.
-- **`failurePolicy: "native"`.** Pi runs its native compaction instead, and a warning says so. A real cancellation
-  (Escape) never falls back.
+- **`failurePolicy: "fail"` (default).** Compaction is canceled, the chat is unchanged and an error notice says
+  why. Pi does not silently fall back to its native summarizer, because that would send your history to a model you
+  did not choose for compaction. Pi reports this cancellation as `aborted` in `session_compact_failed`.
+- **`failurePolicy: "native"`.** Pi runs its native compaction instead, and the line after it says that Pi wrote the
+  summary and why. A real cancellation (Escape) never falls back.
 - **Invalid configuration** cancels compaction with a notice that names the file and, where possible, the line and
   column or the field, never its contents. A file with many errors shows the first five and how many more there are.
   A file without `"version": 2` was written for an earlier release: it is refused, nothing is migrated, and the notice
   says to add `"version": 2` and write the settings as shown here. Fix the file or run `/compact-profile native`.
+
+When no summary could be written, including when Pi's own summary fails, a `Compaction failed: ...` status line
+stays in that chat until a compaction succeeds. It is not saved in the session, so restarting or reloading Pi drops
+it. JSON and print runs show neither the notice nor the line.
 
 The model-only and replacement-prompt strategies are not split into parts. If the history does not fit the
 summarizer's context window, they fail before any request. Pick a summarizer with
@@ -315,13 +345,16 @@ a large enough window, or set `failurePolicy: "native"`.
 While a configured compaction runs, the footer shows `Manual compact (<model>)`, `Auto compact (<model>)` or, for
 [idle compaction](#idle-compaction), `Idle compact (<model>)`. The status
 disappears when compaction finishes, fails or is canceled. Native compaction never shows it, and print, JSON and RPC
-modes are not affected.
+modes never show the running status. The writer line and the failure line are described under
+[After a compaction](#after-a-compaction) and [Failures](#failures).
 
 ## Data and privacy
 
 - The extension makes model requests only when a profile asks for them, and only during compaction.
 - It sends only the material of the compaction being run, and only to the providers you configured.
-- Notices and diagnostics contain no conversation text, provider responses or credentials.
+- Notices and status lines contain no conversation text, provider responses or credentials.
+- The recovery section repeats your own messages and the transcript path inside the summary, so the chat model
+  receives them with the summary.
 - It stores only the per-session profile choice and the compaction result Pi already stores.
 
 ## Status
@@ -332,8 +365,7 @@ modes are not affected.
   restarts, failures, cancellation and status cleanup. The tests use a real Pi `AgentSession` and fake
   providers. A tmux suite drives the real Pi TUI with offline providers through native, model-only, failing,
   broken-config, automatic-threshold, idle-compaction (`/compact-idle on`, then an idle compaction after one
-  minute) and restart scenarios. The offline suites run against Pi 0.87.1 and
-  1.1.0.
+  minute), edited-model-name and restart scenarios. The offline suites run against Pi 1.11.0.
 - **Tested by hand:** a few real providers, including a cross-provider summarizer. Other
   providers have not been tried. Overflow-triggered compaction has not been reproduced with a real provider. Idle compaction has not yet been run
   against a real provider's cache expiry; `afterIdleMinutes` is your statement of the cache retention.
@@ -352,7 +384,7 @@ npm run test:e2e         # real Pi TUI in tmux with offline fake providers (need
 ```
 
 `PSC_E2E_ENTRY=dist npm run test:e2e` runs the tmux suite against the built package. To load your working copy in
-Pi, run `pi -e ./src/index.ts`. See [AGENTS.md](AGENTS.md) for conventions and the release flow.
+Pi, run `pi -e ./src/index.ts`.
 
 ## License
 

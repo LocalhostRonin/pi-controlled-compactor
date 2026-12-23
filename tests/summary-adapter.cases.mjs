@@ -7,7 +7,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { promptSummaryAdapter, summarizeWithPiPrompt } from "../src/pi/summary-adapter.ts";
-import { CompactInputBudgetError, MAX_REPLACEMENT_SUMMARY_CHARS, SPLIT_TURN_MARKER, SUMMARY_SYSTEM_PROMPT } from "../src/core/summary.ts";
+import { CompactInputBudgetError, MAX_REPLACEMENT_SUMMARY_CHARS, REPLACEMENT_SYSTEM_PROMPT, SPLIT_TURN_MARKER } from "../src/core/summary.ts";
 import { abortedSignal, assistantResponse, compactEvent, fakeModel, preparation, usage } from "./compaction-fakes.ts";
 
 const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -67,7 +67,7 @@ test("a replacement prompt gets its own request, the file tags appended, and a r
   assert.equal(session.completed.length, 1);
   const [{ model, request: sent, options }] = session.completed;
   assert.equal(model, MODEL);
-  assert.equal(sent.systemPrompt, SUMMARY_SYSTEM_PROMPT);
+  assert.equal(sent.systemPrompt, REPLACEMENT_SYSTEM_PROMPT);
   assert.equal(sent.messages.length, 1);
   const prompt = sent.messages[0].content[0].text;
   assert.match(prompt, /^summarize \[User\]: Implement the compact-only extension/);
@@ -151,8 +151,8 @@ test("a replacement summary over the output limit is refused, and one at the lim
 
 test("a replacement request that cannot fit the model is refused before the model is called", async () => {
   const session = summarizer();
-  const tight = fakeModel("other", "tight", { contextWindow: 1000 });
-  const budget = (1000 - 819) * 3 - SUMMARY_SYSTEM_PROMPT.length;
+  const tight = fakeModel("other", "tight", { contextWindow: 1100 });
+  const budget = (1100 - 819) * 3 - REPLACEMENT_SYSTEM_PROMPT.length;
   await assert.rejects(promptSummaryAdapter.summarize(request(session, { model: tight, summarizer: sameModel({ prompt: "summarize {{conversation}} " + "pad ".repeat(400) }) })), (error) => {
     assert.ok(error instanceof CompactInputBudgetError);
     const sized = /^Compact replacement request is (\d+) characters; model input budget is (\d+)$/.exec(error.message);
@@ -215,6 +215,29 @@ test("pi's own prompt runs against the chosen model and comes back with its file
   assert.equal(session.streamed.length, 1);
   assert.equal(session.streamed[0].model, MODEL);
   assert.equal(session.completed.length, 0);
+});
+
+// The request must ask for each of these to be kept, whichever prompt writes the summary and beside what the user typed.
+const MUST_KEEP = [/goals/, /constraints/, /verified facts/, /exact file paths/, /open items/, /context-evidence:<sha256> reference/];
+
+test("both prompts ask the summarizer to keep what a later turn needs, without replacing what /compact was given", async () => {
+  const native = summarizer();
+  const event = compactEvent({
+    customInstructions: "focus on risks",
+    preparation: preparation({ isSplitTurn: true, turnPrefixMessages: [{ role: "user", content: "the long turn", timestamp: 2 }] }),
+  });
+  await summarizeWithPiPrompt(request(native, { event, summarizer: specified("other/summarizer") }));
+  assert.equal(native.streamed.length, 2, "history and turn prefix");
+  const replacement = summarizer();
+  await promptSummaryAdapter.summarize(request(replacement, { event }));
+  const [own] = replacement.completed;
+  const requests = [
+    ...native.streamed.map(({ request: sent }) => sent.messages.at(-1).content[0].text),
+    `${own.request.systemPrompt}\n${own.request.messages[0].content[0].text}`,
+  ];
+  for (const text of requests) {
+    for (const wanted of [...MUST_KEEP, /focus on risks/]) assert.match(text, wanted);
+  }
 });
 
 test("pi's prompt carries the earlier compaction's files, and asks a reasoning model to reason at the summarizer's level", async () => {
@@ -292,7 +315,7 @@ test("pi's prompt refuses history that cannot fit the model, counting the previo
 });
 
 test("with a split turn pi's prompt budgets the history and the turn prefix separately and names the one that does not fit", async () => {
-  const model = fakeModel("other", "split", { contextWindow: 2300 });
+  const model = fakeModel("other", "split", { contextWindow: 2400 });
   const turn = (history, prefix) => compactEvent({
     preparation: preparation({
       isSplitTurn: true,
@@ -300,8 +323,8 @@ test("with a split turn pi's prompt budgets the history and the turn prefix sepa
       turnPrefixMessages: [{ role: "user", content: prefix, timestamp: 2 }],
     }),
   });
-  await budgetRefusal(turn("h".repeat(2000), "short"), model, /^Pi-prompt history estimate is \d+ characters; model input budget is 347\./);
-  await budgetRefusal(turn("short", "p".repeat(2000)), model, /^Pi-prompt turn-prefix estimate is \d+ characters; model input budget is 1268\./);
+  await budgetRefusal(turn("h".repeat(2000), "short"), model, /^Pi-prompt history estimate is \d+ characters; model input budget is 647\./);
+  await budgetRefusal(turn("short", "p".repeat(2000)), model, /^Pi-prompt turn-prefix estimate is \d+ characters; model input budget is 1568\./);
 });
 
 test("a split turn with no history to summarize is budgeted on its prefix alone and still labelled", async () => {

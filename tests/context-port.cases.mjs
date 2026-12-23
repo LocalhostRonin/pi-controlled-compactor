@@ -10,14 +10,14 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { commandPortOf, compactCapabilityOf, registerControlledCompactor, sessionPortOf, summarizerPortOf } from "../src/pi/extension.ts";
-import { reportConfiguredFailure } from "../src/pi/diagnostic.ts";
+import { notifyPerson } from "../src/pi/diagnostic.ts";
 import { createIdleCompactScheduler } from "../src/pi/idle-compact.ts";
 import { compactEvent, fakePi, preparation } from "./compaction-fakes.ts";
 
 const IDLE_MINUTES = 1;
 const EVERY_HANDLER = ["session_before_compact", "session_compact", "session_compact_failed", "session_shutdown", "agent_end", "agent_start", "input", "model_select"];
 
-const SESSION_MEMBERS = ["customEntries", "cwd", "findModel", "getContextUsage", "hasPendingMessages", "hasUI", "isIdle", "isProjectTrusted", "mode", "model", "notify", "sessionId", "setStatus", "summarizer"];
+const SESSION_MEMBERS = ["customEntries", "cwd", "findModel", "getContextUsage", "hasPendingMessages", "hasUI", "isIdle", "isProjectTrusted", "mode", "model", "notify", "sessionId", "setStatus", "setWidget", "summarizer", "transcriptPath"];
 const SUMMARIZER_MEMBERS = ["complete", "streamSimple", "thinkingLevel"];
 
 const CHAT_MODEL = { provider: "chat", id: "chat-model", contextWindow: 32768, maxTokens: 4096, reasoning: false };
@@ -35,13 +35,14 @@ function fakeContext() {
     ui: {
       notify: (message, level) => { notified.push([message, level]); },
       setStatus: (key, text) => { statuses.push([key, text]); },
+      setWidget: () => undefined,
     },
     modelRegistry: {
       find: () => CHAT_MODEL,
       complete: async () => ({}),
       streamSimple: () => ({}),
     },
-    sessionManager: { getBranch: () => [{ type: "custom", customType: "other" }, { type: "message" }], getSessionId: () => "session-1" },
+    sessionManager: { getBranch: () => [{ type: "custom", customType: "other" }, { type: "message" }], getSessionId: () => "session-1", getSessionFile: () => "/sessions/session-1.jsonl" },
     isIdle: () => true,
     hasPendingMessages: () => false,
     getContextUsage: () => ({ tokens: 300_000, contextWindow: 872_000, percent: null }),
@@ -159,7 +160,7 @@ test("no handler or command but the idle timer reaches the context's compact", a
   const agentDir = await emptyAgentDir();
   t.after(() => rm(agentDir, { recursive: true, force: true }));
   const { context, compact } = fakeContext();
-  context.sessionManager = { getBranch: () => [], getSessionId: () => "session-1" };
+  context.sessionManager = { getBranch: () => [], getSessionId: () => "session-1", getSessionFile: () => "/sessions/session-1.jsonl" };
   const pi = fakePi();
   registerControlledCompactor(pi.api, undefined, { agentDir });
   assert.deepEqual([...pi.handlers.keys()], EVERY_HANDLER);
@@ -168,7 +169,7 @@ test("no handler or command but the idle timer reaches the context's compact", a
   assert.equal(await pi.handlers.get("session_before_compact")(compactEvent({ preparation: preparation({ messagesToSummarize: [], fileOps: { read: new Set(), written: new Set(), edited: new Set() } }) }), context), undefined);
   for (const name of EVERY_HANDLER.filter((handler) => handler !== "session_before_compact")) {
     context.mode = name === "agent_end" ? "print" : "tui";
-    await pi.handlers.get(name)({ type: name }, context);
+    await pi.handlers.get(name)({ type: name, fromExtension: false, compactionEntry: {} }, context);
   }
   for (const args of ["", "reset", "native", "bad name", "unknown-profile"]) await pi.commands.get("compact-profile").handler(args, context);
   for (const args of ["bogus", "off 5"]) await pi.commands.get("compact-idle").handler(args, context);
@@ -177,25 +178,24 @@ test("no handler or command but the idle timer reaches the context's compact", a
   assert.equal(pi.entries.length, 2);
 });
 
-test("the idle report reaches the user's UI, falls back to stderr without one, and survives a UI that throws", async (t) => {
+// Goal 3 of the writer-notice ask: json and print runs print nothing of ours.
+test("the idle report reaches the user's UI, prints nothing without one, and survives a UI that throws", async (t) => {
   mock.timers.enable({ apis: ["setTimeout"] });
   t.after(() => mock.timers.reset());
-  const stderr = mock.method(console, "error", () => undefined);
-  t.after(() => stderr.mock.restore());
+  const printed = [mock.method(console, "error", () => undefined), mock.method(console, "log", () => undefined)];
+  t.after(() => printed.forEach((method) => method.mock.restore()));
   const reported = async (change) => {
     const { context, notified } = fakeContext();
     change(context);
-    const scheduler = createIdleCompactScheduler({ resolve: async () => ({ afterIdleMinutes: IDLE_MINUTES, minContextTokens: 1 }), report: reportConfiguredFailure });
+    const scheduler = createIdleCompactScheduler({ resolve: async () => ({ afterIdleMinutes: IDLE_MINUTES, minContextTokens: 1 }), report: notifyPerson });
     await scheduler.schedule(sessionPortOf(context), compactCapabilityOf(context));
     mock.timers.tick(IDLE_MINUTES * 60_000);
     return notified;
   };
   assert.match((await reported(() => undefined))[0][0], /Compacting 300000 context tokens/);
-  assert.equal(stderr.mock.callCount(), 0);
-  await reported((context) => { context.hasUI = false; });
-  assert.match(stderr.mock.calls[0].arguments[0], /^\[pi-controlled-compactor\] Idle for 1 min/);
+  assert.deepEqual(await reported((context) => { context.hasUI = false; }), []);
   await reported((context) => { context.ui.notify = () => { throw new Error("stale ui"); }; });
-  assert.equal(stderr.mock.callCount(), 1);
+  assert.deepEqual(printed.map((method) => method.mock.callCount()), [0, 0]);
 });
 
 function schedulerFixture(policy) {

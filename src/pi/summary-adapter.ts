@@ -16,8 +16,10 @@ import {
   MAX_FILE_TAG_CHARS,
   MAX_REPLACEMENT_SUMMARY_CHARS,
   renderPrompt,
+  REPLACEMENT_SYSTEM_PROMPT,
+  RETENTION_INSTRUCTIONS,
   SPLIT_TURN_MARKER,
-  SUMMARY_SYSTEM_PROMPT,
+  SummaryRejected,
 } from "../core/summary.ts";
 import type { ConfiguredSummarizer, PromptSummarizer } from "../core/summary.ts";
 import { readContextWindow } from "./model-window.ts";
@@ -59,12 +61,15 @@ function textContent(response: CompactResponse): string {
 }
 
 function assertFinalResponse(response: CompactResponse, label: string): string {
-  if (response.stopReason !== "stop") throw new Error(`Compact ${label} summary ended with ${response.stopReason}`);
+  if (response.stopReason !== "stop") {
+    const reason = response.stopReason === "length" ? "the reply was cut off at its length limit" : "the request ended with an error";
+    throw new SummaryRejected(`Compact ${label} summary ended with ${response.stopReason}`, reason);
+  }
   if (response.content.some((block) => block.type === "toolCall")) {
-    throw new Error(`Compact ${label} summary attempted to call a tool`);
+    throw new SummaryRejected(`Compact ${label} summary attempted to call a tool`, "the reply tried to call a tool");
   }
   const text = textContent(response);
-  if (!text) throw new Error(`Compact ${label} summary was empty`);
+  if (!text) throw new SummaryRejected(`Compact ${label} summary was empty`, "the reply was empty");
   return text;
 }
 
@@ -112,7 +117,7 @@ function piWritesSplitTurnSection(preparation: SessionBeforeCompactEvent["prepar
   return preparation.isSplitTurn && preparation.turnPrefixMessages.length > 0;
 }
 
-function assertNativeModelBudget(request: CustomSummaryRequest): void {
+function assertNativeModelBudget(request: CustomSummaryRequest, instructions: string): void {
   const { event, model } = request;
   const preparation = event.preparation;
   const reading = readContextWindow(model);
@@ -137,16 +142,16 @@ function assertNativeModelBudget(request: CustomSummaryRequest): void {
         "history",
         preparation.messagesToSummarize,
         maxTokens(0.8),
-        (preparation.previousSummary?.length ?? 0) + (event.customInstructions?.length ?? 0),
+        (preparation.previousSummary?.length ?? 0) + instructions.length,
       );
     }
-    check("turn-prefix", preparation.turnPrefixMessages, maxTokens(0.5), 0);
+    check("turn-prefix", preparation.turnPrefixMessages, maxTokens(0.5), instructions.length);
   } else {
     check(
       "history",
       preparation.messagesToSummarize,
       maxTokens(0.8),
-      (preparation.previousSummary?.length ?? 0) + (event.customInstructions?.length ?? 0),
+      (preparation.previousSummary?.length ?? 0) + instructions.length,
     );
   }
 }
@@ -161,7 +166,9 @@ function labelSplitTurnSegments(summary: string, preparation: SessionBeforeCompa
 }
 
 export async function summarizeWithPiPrompt(request: CustomSummaryRequest): Promise<CompactionResult> {
-  const { event, session, model, summarizer } = request;
+  const { session, model, summarizer } = request;
+  const customInstructions = [request.event.customInstructions, RETENTION_INSTRUCTIONS].filter(Boolean).join("\n\n");
+  const event = { ...request.event, customInstructions };
   const stream: Parameters<typeof compact>[7] = (streamModel, providerContext, options) => {
     const resultStream = session.streamSimple(streamModel, providerContext, options);
     const originalResult = resultStream.result.bind(resultStream);
@@ -173,7 +180,7 @@ export async function summarizeWithPiPrompt(request: CustomSummaryRequest): Prom
     return resultStream;
   };
   event.signal.throwIfAborted();
-  assertNativeModelBudget(request);
+  assertNativeModelBudget({ ...request, event }, customInstructions);
   const result = await compact(
     withCarriedFileOps(request),
     model,
@@ -223,7 +230,7 @@ export const promptSummaryAdapter: CompactSummaryAdapter = {
     if (maxTokens <= 0) throw new Error("Compact replacement prompt has no output-token budget");
     const reading = readContextWindow(model);
     if (reading.kind === "unknown") throw new Error("Compact replacement prompt model has an invalid context window");
-    const maxInputChars = Math.max(0, (ContextWindow.tokensOf(reading.window) - maxTokens) * 3 - SUMMARY_SYSTEM_PROMPT.length);
+    const maxInputChars = Math.max(0, (ContextWindow.tokensOf(reading.window) - maxTokens) * 3 - REPLACEMENT_SYSTEM_PROMPT.length);
     if (prompt.length > maxInputChars) {
       throw new CompactInputBudgetError(`Compact replacement request is ${prompt.length} characters; model input budget is ${maxInputChars}`);
     }
@@ -232,7 +239,7 @@ export const promptSummaryAdapter: CompactSummaryAdapter = {
     const response = await session.complete(
       model,
       {
-        systemPrompt: SUMMARY_SYSTEM_PROMPT,
+        systemPrompt: REPLACEMENT_SYSTEM_PROMPT,
         messages: [{ role: "user", content: [{ type: "text", text: prompt }], timestamp: Date.now() }],
       },
       {

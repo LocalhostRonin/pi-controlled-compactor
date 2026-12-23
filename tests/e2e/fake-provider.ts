@@ -8,6 +8,7 @@
  *   threshold compaction triggers after a turn or two.
  * - `e2e-summary/summary`: an alternate summarizer that is slow enough for the TUI status to be
  *   captured while compaction runs.
+ * - `e2e-summary/second`: a second alternate summarizer, for switching the configured name while Pi runs.
  * - `e2e-summary/broken`: an alternate summarizer that always ends with a provider error.
  *
  * Never load this file outside tests.
@@ -78,6 +79,7 @@ export default function (pi: ExtensionAPI): void {
     api: "e2e-summary-api",
     models: [
       { id: "summary", contextWindow: 200_000, maxTokens: 8_192 },
+      { id: "second", contextWindow: 200_000, maxTokens: 8_192 },
       { id: "broken", contextWindow: 200_000, maxTokens: 8_192 },
     ],
   });

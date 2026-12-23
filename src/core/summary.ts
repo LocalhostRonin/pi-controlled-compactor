@@ -23,10 +23,24 @@ export class CompactInputBudgetError extends Error {
   }
 }
 
+export class SummaryRejected extends Error {
+  readonly reason: string;
+
+  constructor(message: string, reason: string) {
+    super(message);
+    this.name = "SummaryRejected";
+    this.reason = reason;
+  }
+}
+
+export const RETENTION_INSTRUCTIONS =
+  "Keep the user's goals, constraints and permissions; verified facts and how they were verified; exact file paths, symbols and error messages; open items and next steps; and every context-evidence:<sha256> reference, copied verbatim with the claim it supports. Do not copy a <context-recovery> block: it is rebuilt after every compaction.";
+
 export const MAX_REPLACEMENT_SUMMARY_CHARS = 32_000;
 export const MAX_FILE_TAG_CHARS = Math.floor(MAX_REPLACEMENT_SUMMARY_CHARS / 4);
 export const SUMMARY_SYSTEM_PROMPT =
   "You are a compaction summarizer. Write a concise, accurate summary of the supplied conversation that lets the assistant continue the user's work. Do not answer the conversation or continue it; output only the summary.";
+export const REPLACEMENT_SYSTEM_PROMPT = `${SUMMARY_SYSTEM_PROMPT}\n\n${RETENTION_INSTRUCTIONS}`;
 const TEMPLATE_KEYS = new Set([
   "conversation",
   "previousSummary",

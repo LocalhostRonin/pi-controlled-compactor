@@ -6,17 +6,20 @@ import { DEFAULT_SETTINGS } from "../core/config-schema.ts";
 import type { ConfigLayer, Summarizer } from "../core/config-schema.ts";
 import { getSessionProfile, NATIVE_SESSION_PROFILE, SESSION_PROFILE_ENTRY } from "../core/session-profile.ts";
 import type { SessionProfileEntry } from "../core/session-profile.ts";
+import { failureStatusLine, piFailureNotice, writerNotice } from "../core/outcome.ts";
+import type { PiRun } from "../core/outcome.ts";
+import { compactedUserMessages, recoverySection, stripRecoveryBlocks } from "../core/recovery.ts";
 import { compactStatusLabel } from "../core/status-labels.ts";
-import { CompactInputBudgetError, hasPrompt, interceptsCompaction, summarizerModel } from "../core/summary.ts";
+import { CompactInputBudgetError, hasPrompt, interceptsCompaction, summarizerModel, SummaryRejected } from "../core/summary.ts";
 import type { ConfiguredSummarizer } from "../core/summary.ts";
 import { loadConfig, updateUserIdleDefault } from "../store/config-files.ts";
 import { createCompactStatusTracker } from "./compact-status.ts";
 import type { StatusPort } from "./compact-status.ts";
-import { reportConfiguredFailure } from "./diagnostic.ts";
+import { notifyPerson } from "./diagnostic.ts";
 import type { ReportPort } from "./diagnostic.ts";
 import type { IdleCompactOptions, IdleCompactScheduler, IdlePort } from "./idle-compact.ts";
 import { summarizeWithPiPrompt } from "./summary-adapter.ts";
-import type { CompactSummaryAdapter, PromptSummaryRequest, SummarizerPort } from "./summary-adapter.ts";
+import type { CompactSummaryAdapter, SummarizerPort } from "./summary-adapter.ts";
 
 export interface SessionPort extends ReportPort, StatusPort, IdlePort {
   model(): Model<Api> | undefined;
@@ -25,6 +28,7 @@ export interface SessionPort extends ReportPort, StatusPort, IdlePort {
   sessionId(): string;
   isProjectTrusted(): boolean;
   customEntries(): readonly SessionProfileEntry[];
+  transcriptPath(): string | undefined;
   summarizer: SummarizerPort;
 }
 
@@ -40,10 +44,20 @@ export interface CompactorOptions {
   idle: Pick<IdleCompactScheduler<SessionPort>, "cancel" | "consumeIdleTrigger">;
 }
 
+export interface CompactedRun {
+  fromExtension: boolean;
+  compactionEntry: { details?: unknown };
+}
+
+export interface FailedRun {
+  errorMessage?: string | undefined;
+}
+
 export interface Compactor {
   beforeCompact(event: SessionBeforeCompactEvent, session: SessionPort): Promise<BeforeCompactDecision>;
-  afterCompact(session: SessionPort): void;
-  afterCompactFailed(session: SessionPort): void;
+  afterCompact(event: CompactedRun, session: SessionPort): void;
+  afterCompactFailed(event: FailedRun, session: SessionPort): void;
+  afterInput(session: SessionPort): void;
   afterShutdown(session: SessionPort): void;
   profileCommand(args: string, command: CommandPort): Promise<void>;
   idleCommand(args: string, session: SessionPort): Promise<void>;
@@ -69,7 +83,7 @@ function chooseModel(summarizer: ConfiguredSummarizer, session: SessionPort): Mo
   const provider = configured.slice(0, separator);
   const modelId = configured.slice(separator + 1);
   const model = session.findModel(provider, modelId);
-  if (!model) throw new Error(`Configured compaction model ${JSON.stringify(configured)} is not available`);
+  if (!model) throw new SummaryRejected(`Configured compaction model ${JSON.stringify(configured)} is not available`, "it is not available");
   return model;
 }
 
@@ -84,6 +98,20 @@ function validateResult(
   if (result.tokensBefore !== event.preparation.tokensBefore) {
     throw new Error("Compact adapter changed tokensBefore; refusing an inconsistent compaction result");
   }
+}
+
+const nameOf = (model: Model<Api> | undefined): string => (model ? `${model.provider}/${model.id}` : "an unknown model");
+
+function failureReason(error: unknown, writer: string): string {
+  if (error instanceof CompactInputBudgetError) return `the conversation is too large for ${writer}`;
+  if (error instanceof SummaryRejected) return `${writer} wrote no summary: ${error.reason}`;
+  return `the request to ${writer} failed`;
+}
+
+function withoutOldRecovery(event: SessionBeforeCompactEvent): SessionBeforeCompactEvent {
+  const { previousSummary } = event.preparation;
+  if (previousSummary === undefined) return event;
+  return { ...event, preparation: { ...event.preparation, previousSummary: stripRecoveryBlocks(previousSummary) } };
 }
 
 const GENERIC_SUMMARIZER_LABEL = "configured summarizer";
@@ -106,18 +134,24 @@ async function runConfiguredSummary(
   session: SessionPort,
   summarizer: ConfiguredSummarizer,
   adapter: CompactSummaryAdapter,
-): Promise<Awaited<ReturnType<typeof summarizeWithPiPrompt>>> {
-  let result: Awaited<ReturnType<typeof summarizeWithPiPrompt>>;
-  if (hasPrompt(summarizer)) {
-    const model = chooseModel(summarizer, session);
-    const request: PromptSummaryRequest = { event, session: session.summarizer, model, summarizer };
-    result = await adapter.summarize(request);
-  } else {
-    const model = chooseModel(summarizer, session);
-    result = await summarizeWithPiPrompt({ event, session: session.summarizer, model, summarizer });
-  }
+): Promise<CompactionResult> {
+  const model = chooseModel(summarizer, session);
+  const request = { event: withoutOldRecovery(event), session: session.summarizer, model };
+  const result = hasPrompt(summarizer)
+    ? await adapter.summarize({ ...request, summarizer })
+    : await summarizeWithPiPrompt({ ...request, summarizer });
   validateResult(event, result);
-  return result;
+  const writer = nameOf(model);
+  const recovery = recoverySection({
+    messages: compactedUserMessages(event.branchEntries, result.firstKeptEntryId),
+    transcript: session.transcriptPath(),
+    writer,
+  });
+  return {
+    ...result,
+    summary: `${stripRecoveryBlocks(result.summary)}\n\n${recovery}`,
+    details: { ...(result.details && typeof result.details === "object" ? result.details : {}), writtenBy: writer },
+  };
 }
 
 function getCurrentSessionProfile(session: SessionPort): string | undefined {
@@ -226,14 +260,25 @@ export async function resolveIdlePolicy(agentDir: string, session: SessionPort):
 
 export function createCompactor({ agentDir, adapter, idle }: CompactorOptions): Compactor {
   const status = createCompactStatusTracker();
+  let piRun: PiRun | undefined;
+  const passToPi = (session: SessionPort, run: PiRun = {}): void => {
+    status.clearOnNativePassThrough(session);
+    piRun = run;
+  };
+  const reportFailure = (session: SessionPort, notice: string, why: string): void => {
+    notifyPerson(session, notice);
+    status.showFailure(session, failureStatusLine(why));
+  };
   return {
     async beforeCompact(event, session) {
       const idleTriggered = idle.consumeIdleTrigger();
+      piRun = undefined;
+      status.clearWriter(session);
       let summarizer: Summarizer;
       try {
         const sessionProfile = getCurrentSessionProfile(session);
         if (sessionProfile === NATIVE_SESSION_PROFILE) {
-          status.clearOnNativePassThrough(session);
+          passToPi(session);
           return undefined;
         }
         const config = await loadConfig(agentDir, session.cwd(), session.isProjectTrusted());
@@ -246,16 +291,17 @@ export function createCompactor({ agentDir, adapter, idle }: CompactorOptions): 
       } catch (error) {
         status.clearOnNativePassThrough(session);
         if (!event.signal.aborted) {
-          reportConfiguredFailure(
+          reportFailure(
             session,
             `Compaction profile configuration is invalid: ${configErrorMessage(error)}. Compaction was canceled. Fix the configuration, or run /compact-profile native to use Pi's native compaction in this session.`,
+            "the settings are invalid",
           );
         }
         return { cancel: true };
       }
 
       if (!interceptsCompaction(summarizer)) {
-        status.clearOnNativePassThrough(session);
+        passToPi(session);
         return undefined;
       }
 
@@ -265,30 +311,49 @@ export function createCompactor({ agentDir, adapter, idle }: CompactorOptions): 
         return { compaction };
       } catch (error) {
         if (event.signal.aborted) return { cancel: true };
+        const writer = summarizerModel(summarizer) ?? nameOf(session.model());
+        const why = failureReason(error, writer);
         if (summarizer.failurePolicy === "native") {
-          reportConfiguredFailure(
-            session,
-            "Configured compaction could not produce a summary; using Pi's native summarizer because failurePolicy is native.",
-            "warning",
-          );
+          passToPi(session, { because: why });
           return undefined;
         }
-        const message = error instanceof CompactInputBudgetError
-          ? "Configured compaction input exceeds the selected summarizer's context budget; no summary was stored."
-          : "Configured compaction could not produce a summary; compaction was canceled instead of silently using Pi's native summarizer. Set failurePolicy to native to opt in to that fallback.";
-        reportConfiguredFailure(session, message);
+        const notice = error instanceof CompactInputBudgetError
+          ? `Configured compaction input exceeds the selected summarizer's context budget (${writer}); no summary was stored.`
+          : `Configured compaction could not produce a summary (${why}); compaction was canceled and the chat is unchanged. Set failurePolicy to native to let Pi summarize instead.`;
+        reportFailure(session, notice, why);
         return { cancel: true };
       }
     },
-    afterCompact(session) {
+    afterCompact(event, session) {
       idle.cancel();
       status.handleCompact(session);
+      status.clearFailure(session);
+      const notice = writerNotice({
+        fromExtension: event.fromExtension,
+        details: event.compactionEntry.details,
+        chatModel: nameOf(session.model()),
+        because: piRun?.because,
+      });
+      const level = piRun?.because === undefined ? "info" : "warning";
+      piRun = undefined;
+      if (session.mode() === "tui") status.showWriter(session, notice);
+      else notifyPerson(session, notice, level);
     },
-    afterCompactFailed(session) {
+    afterCompactFailed(event, session) {
       status.handleCompactFailed(session);
+      if (piRun && event.errorMessage !== undefined) {
+        const why = piRun.because ?? `Pi's own summary by ${nameOf(session.model())} failed`;
+        reportFailure(session, piFailureNotice(nameOf(session.model()), piRun.because), why);
+      }
+      piRun = undefined;
+    },
+    afterInput(session) {
+      idle.cancel();
+      status.clearWriter(session);
     },
     afterShutdown(session) {
       idle.cancel();
+      status.clearWriter(session);
       status.handleShutdown(session);
     },
     profileCommand: (args, command) => setSessionProfile(args, command, agentDir),

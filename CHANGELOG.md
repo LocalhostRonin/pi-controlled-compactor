@@ -32,6 +32,8 @@ All notable changes to this project are documented here. The format follows
   `registerControlledCompactor`, and the types `HistoryItem`, `HistoryKind`, `NonLlmReducer`, `PipelineOptions`,
   `PipelineRoute`, `ReducerInput`, `SummarySharedContext` and `ToolInteraction`.
 
+Releases below this line are Maolon/pi-simple-compact history, published under that package name before this fork. Their config filenames are the upstream ones.
+
 ## [0.2.1] - 2026-10-09
 
 ### Changed
@@ -59,8 +61,8 @@ First public release.
 
 ### Added
 - Compact-only Pi extension, inert until configured: with no profile, Pi compacts natively.
-- Profiles from `~/.pi/agent/pi-controlled-compactor.json` and, for trusted projects with `.pi/settings.json`,
-  `<project>/.pi/pi-controlled-compactor.json`: `default`, per-chat-model `models` and named `profiles`, resolved per field.
+- Profiles from `~/.pi/agent/pi-simple-compact.json` and, for trusted projects with `.pi/settings.json`,
+  `<project>/.pi/pi-simple-compact.json`: `default`, per-chat-model `models` and named `profiles`, resolved per field.
 - `/compact-profile <name|native|reset>`, stored per session branch and restored on reload.
 - Model-only summarizer through Pi's own `compact()`, with `[HISTORY]`/`[TURN_PREFIX]` labels on split-turn summaries.
 - Replacement prompt with `{{conversation}}`, `{{previousSummary}}`, `{{turnPrefix}}` and `{{customInstructions}}`.

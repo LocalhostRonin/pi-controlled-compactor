@@ -396,10 +396,11 @@ modes never show the running status. The writer line and the failure line are de
   providers. A tmux suite drives the real Pi TUI with offline providers through native, model-only, failing,
   broken-config, automatic-threshold, idle-compaction (`/compact-idle on`, then an idle compaction after one
   minute), edited-model-name and restart scenarios. The offline suites run against Pi 1.11.0.
-- **Tested with real models:** the maintainer's own Claude and GPT chats were compacted with a local Qwen model writing the summaries,
-  on an earlier build with the same plugin source. The Pi version of that run was not recorded, and no real-model run on Linux is
-  recorded yet. The upstream project tried a few real providers. Overflow-triggered compaction has not been reproduced with a real provider. Idle compaction has not yet been run against a real provider's cache expiry;
-  `afterIdleMinutes` is your statement of the cache retention.
+- **Tested with real models:** in a trial, the maintainer compacted constructed Claude and GPT trial chats with a local Qwen model
+  writing the summaries, on Pi 1.11.0, on an earlier build with the same plugin source. The trial chats were built for the test, not
+  taken from everyday use, and no real-model run on Linux is recorded yet. The upstream project tried a few real providers.
+  Overflow-triggered compaction has not been reproduced with a real provider. Idle compaction has not yet been run against a real
+  provider's cache expiry; `afterIdleMinutes` is your statement of the cache retention.
 - **Not included:** a reconciliation pass that resolves contradictions between the two parts of a split-turn summary.
   The labels only mark which part is which.
 

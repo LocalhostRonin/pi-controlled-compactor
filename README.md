@@ -367,7 +367,7 @@ modes never show the running status. The writer line and the failure line are de
 
 ## Status
 
-0.3.0 is an early release. Built and tested as described below. Untested with real providers: overflow-triggered compaction, and idle compaction against a provider's cache expiry. Not included: the reconciliation pass named below.
+0.3.0 is an early release. Built and tested as described below. Untested with real providers: overflow-triggered compaction, and idle compaction against a provider's cache expiry. Not included: the reconciliation pass named below. Under review and not in 0.3.0: a one-time compaction offered when the chat model fails to answer.
 
 - **Tested automatically:** every strategy, profile precedence, project trust gating, session profiles across
   restarts, failures, cancellation and status cleanup. The tests use a real Pi `AgentSession` and fake

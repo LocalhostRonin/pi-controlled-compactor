@@ -122,7 +122,7 @@ function withoutOldRecovery(event: SessionBeforeCompactEvent): SessionBeforeComp
 }
 
 const GENERIC_SUMMARIZER_LABEL = "configured summarizer";
-const NATIVE_WAY_OUT = "To use Pi's own summary in this chat instead, type /compact-profile native, then /compact; /compact-profile reset switches back.";
+const NATIVE_WAY_OUT = "To use Pi's own summary in this chat instead, type /compact-profile native, then /compact; /compact-profile reset restores inherited settings, so reselect any named profile.";
 
 function summarizerStatusDetail(session: SessionPort, summarizer: ConfiguredSummarizer): string {
   try {

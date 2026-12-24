@@ -17,9 +17,10 @@ import registerWithPiAgentDir, { registerControlledCompactor } from "../src/pi/e
 import { CONFIG_FILE_NAME } from "../src/store/config-files.ts";
 import { abortedSignal, assistantResponse, compactEvent, fakeModel, fakePi } from "./compaction-fakes.ts";
 
-const refused = (why) => `Configured compaction could not produce a summary (${why}); compaction was canceled and the chat is unchanged. Set failurePolicy to native to let Pi summarize instead.`;
+const NATIVE = "To use Pi's own summary in this chat instead, type /compact-profile native, then /compact; /compact-profile reset switches back.";
+const refused = (why) => `Configured compaction could not produce a summary (${why}); compaction was canceled and the chat is unchanged. ${NATIVE} To make that automatic, set failurePolicy to native.`;
 const UNAVAILABLE = "ghost/missing wrote no summary: it is not available";
-const overBudget = (writer) => `Configured compaction input exceeds the selected summarizer's context budget (${writer}); no summary was stored.`;
+const overBudget = (writer) => `Configured compaction input exceeds the selected summarizer's context budget (${writer}); no summary was stored. ${NATIVE}`;
 const INVALID_PREFIX = "Compaction profile configuration is invalid: ";
 const WAY_OUT = "Compaction was canceled. Fix the configuration, or run /compact-profile native to use Pi's native compaction in this session.";
 const IDLE_USAGE = "Usage: /compact-idle [on [minutes]|off|status]";

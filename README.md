@@ -328,8 +328,9 @@ A configured compaction is rejected when the summarizer returns no text, stops b
 is aborted or tries to call a tool. A partial summary is never stored.
 
 - **`failurePolicy: "fail"` (default).** Compaction is canceled, the chat is unchanged and an error notice says
-  why. Pi does not silently fall back to its native summarizer, because that would send your history to a model you
-  did not choose for compaction. Pi reports this cancellation as `aborted` in `session_compact_failed`.
+  why. To let Pi summarize that chat with its chat model, type `/compact-profile native`, then `/compact`;
+  `/compact-profile reset` switches back. Pi does not silently fall back to its native summarizer, because that would
+  send your history to a model you did not choose for compaction. Pi reports this cancellation as `aborted` in `session_compact_failed`.
 - **`failurePolicy: "native"`.** Pi runs its native compaction instead, and the line after it says that Pi wrote the
   summary and why. A real cancellation (Escape) never falls back.
 - **Invalid configuration** cancels compaction with a notice that names the file and, where possible, the line and

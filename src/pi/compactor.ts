@@ -122,6 +122,7 @@ function withoutOldRecovery(event: SessionBeforeCompactEvent): SessionBeforeComp
 }
 
 const GENERIC_SUMMARIZER_LABEL = "configured summarizer";
+const NATIVE_WAY_OUT = "To use Pi's own summary in this chat instead, type /compact-profile native, then /compact; /compact-profile reset switches back.";
 
 function summarizerStatusDetail(session: SessionPort, summarizer: ConfiguredSummarizer): string {
   try {
@@ -331,8 +332,8 @@ export function createCompactor({ agentDir, adapter, idle }: CompactorOptions): 
           return undefined;
         }
         const notice = error instanceof CompactInputBudgetError
-          ? `Configured compaction input exceeds the selected summarizer's context budget (${writer}); no summary was stored.`
-          : `Configured compaction could not produce a summary (${why}); compaction was canceled and the chat is unchanged. Set failurePolicy to native to let Pi summarize instead.`;
+          ? `Configured compaction input exceeds the selected summarizer's context budget (${writer}); no summary was stored. ${NATIVE_WAY_OUT}`
+          : `Configured compaction could not produce a summary (${why}); compaction was canceled and the chat is unchanged. ${NATIVE_WAY_OUT} To make that automatic, set failurePolicy to native.`;
         reportFailure(session, notice, why);
         return { cancel: true };
       }

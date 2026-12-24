@@ -367,7 +367,7 @@ modes never show the running status. The writer line and the failure line are de
 
 ## Status
 
-0.2 is an early release.
+0.3.0 is an early release. Built now: the strategies, profiles, idle compaction, status lines and recovery section described above. Still being built: a run against a real provider for overflow-triggered and idle compaction, and the items under Not included.
 
 - **Tested automatically:** every strategy, profile precedence, project trust gating, session profiles across
   restarts, failures, cancellation and status cleanup. The tests use a real Pi `AgentSession` and fake
@@ -397,3 +397,7 @@ Pi, run `pi -e ./src/index.ts`.
 ## License
 
 [MIT](LICENSE)
+
+## Credit and repository
+
+This project is a fork of [Maolon/pi-simple-compact](https://github.com/Maolon/pi-simple-compact), MIT licensed. The upstream license and copyright line are kept in [LICENSE](LICENSE). The source for this fork is at [LocalhostRonin/pi-controlled-compactor](https://github.com/LocalhostRonin/pi-controlled-compactor).

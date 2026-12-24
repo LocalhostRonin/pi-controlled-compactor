@@ -51,7 +51,8 @@ async function fixture(options: { projectTrusted?: boolean; mode?: ExtensionMode
     getBranch: () => sessionEntries,
     getSessionFile: () => join(root, "offline-session.jsonl"),
   };
-  const ui = { notify: vi.fn(), setStatus: vi.fn(), setWidget: vi.fn() };
+  const ui = { notify: vi.fn(), setStatus: vi.fn(), setWidget: vi.fn(), select: vi.fn(async (_title: string, _options: string[]): Promise<string | undefined> => undefined) };
+  const compact = vi.fn((_request: { customInstructions?: string }) => undefined);
   const context = {
     cwd,
     mode,
@@ -60,6 +61,8 @@ async function fixture(options: { projectTrusted?: boolean; mode?: ExtensionMode
     sessionManager,
     thinkingLevel: "off",
     isProjectTrusted: () => projectTrusted,
+    isIdle: () => true,
+    compact,
     hasUI: mode === "tui" || mode === "rpc",
     ui,
   } as unknown as ExtensionContext;
@@ -89,6 +92,7 @@ async function fixture(options: { projectTrusted?: boolean; mode?: ExtensionMode
     alternateModel,
     context,
     ui,
+    compact,
     mode,
     modelRegistry,
     completions,
@@ -189,11 +193,12 @@ describe("compact-only extension", () => {
     await writeFile(join(dir, "pi-controlled-compactor.json"), "{invalid SECRET-LOOKING-CONTENT", "utf8");
 
     await expect(fx.beforeCompact(compactEvent(), fx.context)).resolves.toEqual({ cancel: true });
+    await emit(fx, "session_compact_failed", compactFailedEvent());
     expect(fx.modelRegistry.streamSimple).not.toHaveBeenCalled();
     expect(fx.ui.notify).toHaveBeenCalledOnce();
     const message = String(fx.ui.notify.mock.calls[0]![0]);
     expect(message).toMatch(/^Compaction profile configuration is invalid: .*pi-controlled-compactor\.json is not valid JSON \(line 1, column 2\)\./);
-    expect(message).toContain("/compact-profile native");
+    expect(message).toContain("/compact-once");
     expect(message).not.toContain("SECRET-LOOKING-CONTENT");
     expect(message).not.toContain("invalid S");
   });
@@ -216,7 +221,9 @@ describe("compact-only extension", () => {
     await writeUserConfig(fx.agentDir, { version: 2, default: sameModel({ thinkingLevel: "ultra" }) });
     const brokenNotifyUi = { notify: vi.fn(() => { throw new Error("notification channel down"); }), setStatus: vi.fn() };
 
-    await expect(fx.beforeCompact(compactEvent(), { ...fx.context, ui: brokenNotifyUi } as unknown as ExtensionContext)).resolves.toEqual({ cancel: true });
+    const context = { ...fx.context, ui: brokenNotifyUi } as unknown as ExtensionContext;
+    await expect(fx.beforeCompact(compactEvent(), context)).resolves.toEqual({ cancel: true });
+    expect(() => fx.handlers.get("session_compact_failed")!(compactFailedEvent(), context)).not.toThrow();
     expect(brokenNotifyUi.notify).toHaveBeenCalledOnce();
     expect(fx.modelRegistry.streamSimple).not.toHaveBeenCalled();
   });
@@ -227,6 +234,7 @@ describe("compact-only extension", () => {
     fx.sessionEntries.push({ type: "custom", customType: SESSION_PROFILE_ENTRY, data: { version: 1, profile: "gone" } });
 
     await expect(fx.beforeCompact(compactEvent(), fx.context)).resolves.toEqual({ cancel: true });
+    await emit(fx, "session_compact_failed", compactFailedEvent());
     expect(fx.modelRegistry.streamSimple).not.toHaveBeenCalled();
     const message = String(fx.ui.notify.mock.calls[0]![0]);
     expect(message).toContain('compaction profile "gone", which is no longer configured');
@@ -335,8 +343,9 @@ describe("compact-only extension", () => {
     fx.alternateModel.contextWindow = 128;
 
     await expect(fx.beforeCompact(compactEvent(), fx.context)).resolves.toEqual({ cancel: true });
+    await emit(fx, "session_compact_failed", compactFailedEvent());
     expect(fx.modelRegistry.streamSimple).not.toHaveBeenCalled();
-    expect(fx.ui.notify.mock.calls.flat().join(" ")).toContain("input exceeds the selected summarizer's context budget");
+    expect(fx.ui.select.mock.calls[0]![0]).toMatch(/^Not compacted: this chat is too large for other\/summarizer\n/);
   });
 
   it("rejects non-final or empty alternate-model results before Pi can persist a checkpoint", async () => {
@@ -345,8 +354,9 @@ describe("compact-only extension", () => {
     fx.streams.push(assistantResponse("partial", "aborted"));
 
     await expect(fx.beforeCompact(compactEvent(), fx.context)).resolves.toEqual({ cancel: true });
-    expect(fx.ui.notify).toHaveBeenCalledOnce();
-    expect(fx.ui.notify.mock.calls.flat().join(" ")).not.toContain("partial");
+    await emit(fx, "session_compact_failed", compactFailedEvent());
+    expect(fx.ui.select).toHaveBeenCalledOnce();
+    expect(JSON.stringify([fx.ui.select.mock.calls, fx.ui.notify.mock.calls])).not.toContain("partial");
   });
 
   it("matches compact model overrides only against the exact active chat provider/model", async () => {
@@ -429,10 +439,11 @@ describe("compact-only extension", () => {
     for (const response of responses) {
       fx.completions.push(response);
       await expect(fx.beforeCompact(compactEvent(), fx.context)).resolves.toEqual({ cancel: true });
+      await emit(fx, "session_compact_failed", compactFailedEvent());
     }
     expect(fx.modelRegistry.streamSimple).not.toHaveBeenCalled();
-    expect(fx.ui.notify).toHaveBeenCalledTimes(responses.length);
-    expect(fx.ui.notify.mock.calls.flat().join(" ")).not.toMatch(/offline-fixture|partial output|token cap/);
+    expect(fx.ui.select).toHaveBeenCalledTimes(responses.length);
+    expect(JSON.stringify([fx.ui.select.mock.calls, fx.ui.notify.mock.calls])).not.toMatch(/offline-fixture|partial|token cap|echo no/);
     const sessionIds = fx.modelRegistry.complete.mock.calls.map((call) => (call[2] as { sessionId?: string }).sessionId);
     expect(sessionIds.every((sessionId) => sessionId && /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(sessionId))).toBe(true);
     expect(new Set(sessionIds).size).toBe(responses.length);
@@ -471,8 +482,10 @@ describe("compact-only extension", () => {
     const large = compactEvent({ preparation: preparation({ messagesToSummarize: [{ role: "user", content: "x".repeat(120_000), timestamp: 1 }] }) });
 
     await expect(fx.beforeCompact(large, fx.context)).resolves.toEqual({ cancel: true });
+    await emit(fx, "session_compact_failed", compactFailedEvent());
     expect(fx.modelRegistry.complete).not.toHaveBeenCalled();
-    expect(fx.ui.notify.mock.calls.flat().join(" ")).not.toContain("x".repeat(128));
+    expect(fx.ui.select).toHaveBeenCalledOnce();
+    expect(JSON.stringify([fx.ui.select.mock.calls, fx.ui.notify.mock.calls, fx.ui.setWidget.mock.calls])).not.toContain("x".repeat(128));
   });
 
   it("bounds file tags in a replacement-prompt summary so a long file list cannot fail it", async () => {
@@ -776,7 +789,8 @@ describe("compact activity status", () => {
 
     await expect(fx.beforeCompact(compactEvent({ reason: "threshold" }), fx.context)).resolves.toEqual({ cancel: true });
     expect(fx.ui.setStatus).toHaveBeenCalledWith("pi-controlled-compactor", "Auto compact (configured summarizer)");
-    expect(fx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("could not produce a summary"), "error");
+    await emit(fx, "session_compact_failed", compactFailedEvent("threshold"));
+    expect(fx.ui.notify).toHaveBeenCalledWith("Not compacted: missing is not in your model list. Your chat is unchanged. To compact now with chat/chat-model, type /compact-once.", "error");
   });
 
   it("clears the status on fail-closed failures without claiming success", async () => {
@@ -787,9 +801,9 @@ describe("compact activity status", () => {
     await expect(fx.beforeCompact(compactEvent(), fx.context)).resolves.toEqual({ cancel: true });
     expect(fx.ui.setStatus).toHaveBeenCalledWith("pi-controlled-compactor", "Manual compact (chat-model)");
     await emit(fx, "session_compact_failed", compactFailedEvent("manual"));
-    expect(fx.ui.setStatus).toHaveBeenLastCalledWith("pi-controlled-compactor", undefined);
-    expect(fx.ui.setStatus).toHaveBeenCalledWith("pi-controlled-compactor:failed", "Compaction failed: chat/chat-model wrote no summary: the reply was empty");
-    expect(fx.ui.notify).toHaveBeenCalledOnce();
+    expect(fx.ui.setStatus).toHaveBeenCalledWith("pi-controlled-compactor", undefined);
+    expect(fx.ui.setStatus).toHaveBeenCalledWith("pi-controlled-compactor:failed", "Not compacted: switch chat model");
+    expect(fx.ui.notify).not.toHaveBeenCalled();
   });
 
   it("clears the status on cancellation", async () => {
@@ -945,37 +959,46 @@ describe("the recovery section of a plugin summary", () => {
 });
 
 describe("the failure line", () => {
-  const failureLine = (why: string | undefined) => ["pi-controlled-compactor:failed", why === undefined ? undefined : `Compaction failed: ${why}`];
+  const footer = (text: string | undefined) => ["pi-controlled-compactor:failed", text];
+  const offered = (fx: Awaited<ReturnType<typeof fixture>>) => fx.ui.select.mock.lastCall;
 
-  it("says why the summary request or pi's own summary failed, and goes once a compaction succeeds", async () => {
+  it("says which model failed, pi's own included, and goes once a compaction succeeds", async () => {
     const fx = await fixture({ mode: "rpc" });
     await writeProjectConfig(fx.cwd, { version: 2, default: specified("other/summarizer") });
-    fx.modelRegistry.streamSimple.mockReturnValueOnce({ result: async () => { throw new Error("connection refused"); } });
+    fx.modelRegistry.streamSimple.mockReturnValueOnce({ result: async () => { throw new Error("connect ECONNREFUSED 127.0.0.1:1"); } });
     await expect(fx.beforeCompact(compactEvent(), fx.context)).resolves.toEqual({ cancel: true });
-    expect(fx.ui.setStatus.mock.calls).toEqual([failureLine("the request to other/summarizer failed")]);
+    await emit(fx, "session_compact_failed", compactFailedEvent());
+    expect(offered(fx)).toEqual([
+      "Not compacted: other/summarizer is not answering\nYour chat is unchanged. Compacting once with chat/chat-model changes no setting.",
+      ["Try other/summarizer again", "Compact once with chat/chat-model, this chat's own model", "Not now"],
+    ]);
+    expect(fx.ui.setStatus).toHaveBeenLastCalledWith(...footer("Not compacted: type /compact-once"));
 
     await writeProjectConfig(fx.cwd, { version: 2, default: { summarizer: { mode: "native" } } });
     await fx.beforeCompact(compactEvent(), fx.context);
-    await emit(fx, "session_compact_failed", { ...compactFailedEvent(), aborted: false, errorMessage: "Summarization failed: overloaded" });
-    expect(fx.ui.setStatus).toHaveBeenLastCalledWith(...failureLine("Pi's own summary by chat/chat-model failed (the request failed)"));
-    expect(fx.ui.notify).toHaveBeenLastCalledWith(expect.stringMatching(/^No compaction summary was written: Pi's own summary by chat\/chat-model failed \(the request failed\)\./), "error");
+    await emit(fx, "session_compact_failed", { ...compactFailedEvent(), aborted: false, errorMessage: "Summarization failed: 529 overloaded" });
+    expect(offered(fx)).toEqual([
+      "Not compacted: chat/chat-model answered with an error\nYour chat is unchanged. Switch this chat's model, then type /compact-once.",
+      ["Try chat/chat-model again", "Not now"],
+    ]);
 
     await fx.beforeCompact(compactEvent(), fx.context);
     await emit(fx, "session_compact", sessionCompactEvent("pi native summary", false));
-    expect(fx.ui.setStatus).toHaveBeenLastCalledWith(...failureLine(undefined));
+    expect(fx.ui.setStatus).toHaveBeenLastCalledWith(...footer(undefined));
+    expect(fx.ui.setWidget).toHaveBeenCalledWith("Compaction", undefined);
   });
 
   it("says a summary pi could not save was not stored", async () => {
     const fx = await fixture({ mode: "rpc" });
     await writeProjectConfig(fx.cwd, { version: 2, default: specified("other/summarizer") });
     await emit(fx, "session_compact_failed", { ...compactFailedEvent(), aborted: false, errorMessage: "Compaction failed: nothing to compact" });
-    expect(fx.ui.notify).not.toHaveBeenCalled();
+    expect(fx.ui.select).not.toHaveBeenCalled();
 
     await fx.beforeCompact(compactEvent(), fx.context);
     await emit(fx, "session_compact_failed", { ...compactFailedEvent(), aborted: false, fromExtension: true, errorMessage: "Compaction failed: ENOSPC: no space left on device, write" });
 
-    expect(fx.ui.setStatus).toHaveBeenLastCalledWith(...failureLine("the summary could not be saved"));
-    expect(fx.ui.notify).toHaveBeenLastCalledWith("No compaction summary was stored: the summary could not be saved. Pi's error message shows the cause.", "error");
+    expect(offered(fx)).toEqual(["Not compacted: the summary could not be saved\nYour chat is unchanged.", ["Try other/summarizer again", "Not now"]]);
+    expect(fx.ui.setStatus).toHaveBeenLastCalledWith(...footer("Not compacted: type /compact"));
   });
 
   it("refuses a replacement summary that is over the limit once its recovery section is added", async () => {
@@ -983,8 +1006,9 @@ describe("the failure line", () => {
     await writeProjectConfig(fx.cwd, { version: 2, default: specified("other/summarizer", { prompt: "summarize {{conversation}}" }) });
     fx.completions.push(assistantResponse("x".repeat(MAX_REPLACEMENT_SUMMARY_CHARS - 150)));
     await expect(fx.beforeCompact(compactEvent(), fx.context)).resolves.toEqual({ cancel: true });
+    await emit(fx, "session_compact_failed", compactFailedEvent());
 
-    expect(fx.ui.setStatus).toHaveBeenLastCalledWith(...failureLine("other/summarizer wrote no summary: the summary was over the length limit"));
+    expect(offered(fx)![0]).toMatch(/^Not compacted: other\/summarizer's summary was too long\n/);
   });
 
   it("names a virtual chat model as a route", async () => {
@@ -1001,13 +1025,34 @@ describe("the failure line", () => {
     await writeProjectConfig(fx.cwd, { version: 2, default: specified("other/summarizer", { failurePolicy: "native" }) });
     fx.streams.push(assistantResponse("", "stop"));
     await expect(fx.beforeCompact(compactEvent(), fx.context)).resolves.toBeUndefined();
-    await emit(fx, "session_compact_failed", { ...compactFailedEvent(), aborted: false, errorMessage: "Summarization failed: overloaded" });
+    await emit(fx, "session_compact_failed", { ...compactFailedEvent(), aborted: false, errorMessage: "Summarization failed: Connection error." });
 
-    expect(fx.ui.notify).toHaveBeenLastCalledWith(
-      expect.stringMatching(/^No compaction summary was written: other\/summarizer wrote no summary: the reply was empty, and Pi's own summary by chat\/chat-model failed \(the request failed\)\./),
-      "error",
-    );
-    expect(fx.ui.setStatus).toHaveBeenLastCalledWith(...failureLine("other/summarizer wrote no summary: the reply was empty, and Pi's own summary by chat/chat-model failed (the request failed)"));
+    expect(offered(fx)).toEqual([
+      "Not compacted: chat/chat-model is not answering\nTried first: other/summarizer's reply was cut off or empty.\nYour chat is unchanged. Switch this chat's model, then type /compact-once.",
+      ["Try other/summarizer again", "Not now"],
+    ]);
+  });
+
+  it("with failurePolicy native, a request that fails outright is named on pi's writer line", async () => {
+    const fx = await fixture({ mode: "rpc" });
+    await writeProjectConfig(fx.cwd, { version: 2, default: specified("other/summarizer", { failurePolicy: "native" }) });
+    fx.modelRegistry.streamSimple.mockReturnValueOnce({ result: async () => { throw new Error("connect ECONNREFUSED 127.0.0.1:1"); } });
+
+    await expect(fx.beforeCompact(compactEvent(), fx.context)).resolves.toBeUndefined();
+    await emit(fx, "session_compact", sessionCompactEvent("pi native summary", false));
+
+    expect(fx.ui.notify).toHaveBeenLastCalledWith(expect.stringMatching(/because the request to other\/summarizer failed\.$/), "warning");
+  });
+
+  it("offers only another try when there is no chat model to fall back on", async () => {
+    const fx = await fixture({ mode: "rpc" });
+    await writeProjectConfig(fx.cwd, { version: 2, default: sameModel({ prompt: "summarize {{conversation}}" }) });
+    const context = { ...fx.context, model: undefined } as unknown as ExtensionContext;
+
+    await expect(fx.beforeCompact(compactEvent(), context)).resolves.toEqual({ cancel: true });
+    await fx.handlers.get("session_compact_failed")!(compactFailedEvent(), context);
+
+    expect(fx.ui.select.mock.lastCall).toEqual(["Not compacted: the summary model answered with an error\nYour chat is unchanged.", ["Try again", "Not now"]]);
   });
 
   it("is not drawn, and nothing is said, in json and print", async () => {
@@ -1015,8 +1060,10 @@ describe("the failure line", () => {
       const fx = await fixture({ mode });
       await writeProjectConfig(fx.cwd, { version: 2, default: specified("other/missing") });
       await expect(fx.beforeCompact(compactEvent(), fx.context)).resolves.toEqual({ cancel: true });
-      expect(fx.ui.setStatus, `mode=${mode}`).not.toHaveBeenCalled();
-      expect(fx.ui.notify, `mode=${mode}`).not.toHaveBeenCalled();
+      await emit(fx, "session_compact_failed", compactFailedEvent());
+      for (const channel of [fx.ui.setStatus, fx.ui.notify, fx.ui.select, fx.ui.setWidget]) {
+        expect(channel, `mode=${mode}`).not.toHaveBeenCalled();
+      }
     }
   });
 });
@@ -1121,7 +1168,7 @@ describe("idle compaction after the prompt cache goes cold", () => {
     }
   });
 
-  it("reaches pi's compact only through the idle timer: no other handler or command calls it", async () => {
+  it("leaves pi's compact alone in these handlers and in the profile and idle commands", async () => {
     const fx = await idleFixture();
     await writeUserConfig(fx.agentDir, { version: 2, default: { idle: { afterIdleMinutes: 5 } } });
     for (const name of ["session_compact", "session_compact_failed", "session_shutdown", "agent_start", "input", "model_select"]) {

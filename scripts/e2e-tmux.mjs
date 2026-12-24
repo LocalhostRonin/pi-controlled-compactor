@@ -76,6 +76,10 @@ class PiSession {
     tmux("send-keys", "-t", this.tmuxName, "Enter");
   }
 
+  key(...keys) {
+    tmux("send-keys", "-t", this.tmuxName, ...keys);
+  }
+
   async prompt(text) {
     const before = this.messages("assistant").length;
     await this.type(text);
@@ -86,12 +90,21 @@ class PiSession {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       // Snapshot the screen on every poll so transient UI (the running status) is observable.
-      if (this.alive()) this.pane();
+      if (this.alive()) this.snapshot();
       const value = check();
       if (value) return value;
       await delay(200);
     }
     throw new Error(`timed out waiting for ${what}`);
+  }
+
+  snapshot() {
+    try {
+      this.pane();
+    } catch (error) {
+      // Pi can exit between the liveness check and the capture, which is what a wait for /quit expects.
+      if (this.alive()) throw error;
+    }
   }
 
   // The TUI wraps long notices, so their text is compared with whitespace collapsed.
@@ -160,12 +173,24 @@ async function compactAndWait(pi) {
   return pi.waitFor(() => pi.compactions()[before], "a compaction entry");
 }
 
+const ONCE_CHOICE = "Compact once with chat, this chat's own model";
+const BROKEN_NOTE = [
+  "Not compacted: broken answered with an error.",
+  "To compact now with chat: /compact-once",
+  "To try again: /compact",
+];
+
+/** The box is up once its last choice is drawn; a key sent earlier goes to the editor. */
+const waitForBox = (pi, title) => pi.waitForPane((pane) => pane.includes(title) && pane.includes("Not now"), `the "${title}" box`);
+const boxClosed = (pi) => pi.waitForPane((pane) => !pane.includes("Not now"), "the box to close");
+
 const summarizedBy = (model) => ({ version: 2, default: { summarizer: { mode: "specified", models: [model] } } });
 const occurrences = (text, part) => text.split(part).length - 1;
 
 /** Scenario-specific Pi settings and chat model; the rest use the defaults. */
 const scenarioOptions = {
   "threshold-auto-compaction": { model: "e2e-chat/small", settings: { reserveTokens: 5_000 } },
+  "failed-automatic-compaction-opens-no-box": { model: "e2e-chat/small", settings: { reserveTokens: 5_000 } },
 };
 
 const scenarios = {
@@ -220,26 +245,88 @@ const scenarios = {
     await pi.waitFor(() => pi.shows("Compaction summary written by e2e-summary/second."), "the notice naming the new writer");
   },
 
-  async "configured-failure-fails-closed"(pi) {
-    pi.writeConfig({ version: 2, default: { summarizer: { mode: "specified", models: ["e2e-summary/broken"] } } });
+  async "failed-compact-offers-the-chat-model-once"(pi) {
+    pi.writeConfig(summarizedBy("e2e-summary/broken"));
     await pi.start();
     await seed(pi);
     const modelChanges = pi.modelChanges().length;
     await pi.type("/compact");
-    await pi.waitForPane((pane) => pane.includes("Configured compaction could not produce a summary"), "the fail-closed notice");
-    await delay(1_000);
-    assert(pi.compactions().length === 0, "a failed configured compaction writes no entry and no native fallback");
-    const failure = "Compaction failed: e2e-summary/broken wrote no summary: the request ended with an error";
+    await waitForBox(pi, "Not compacted: broken answered with an error");
+    assert(pi.shows("Your chat is unchanged. Compacting once with chat changes no setting."), "the box says what the choice costs");
+    assert(pi.shows("Try broken again") && pi.shows(ONCE_CHOICE), "both ways out are offered");
+    assert(!pi.shows("e2e provider failure"), "the box repeats no provider text");
+    assert(pi.compactions().length === 0 && pi.summaryRequests().join() === "e2e-summary/broken", "nothing by the chat model unasked");
+    pi.key("Down");
+    pi.key("Enter");
+    const compaction = await pi.waitFor(() => pi.compactions()[0], "the one compaction by the chat model");
+    assert(compaction.summary.endsWith("Summary written by e2e-chat/chat.\n</context-recovery>"), "the recovery section names the chat model");
+    await pi.waitFor(() => !pi.shows("Not compacted"), "no note or footer after a success");
+    assert(pi.modelChanges().length === modelChanges, "no model or thinking level changes");
+    assert(!pi.entries().some((item) => item.type === "custom"), "no session entry is written");
+
     await pi.prompt("third synthetic prompt gamma");
-    assert(pi.summaryRequests().join() === "e2e-summary/broken", `only the listed model is asked, got ${pi.summaryRequests()}`);
-    assert(pi.modelChanges().length === modelChanges, "a failed compaction changes no model or thinking level");
-    const reply = pi.messages("assistant").at(-1).message;
-    assert(reply.provider === "e2e-chat" && reply.model === "chat", `the chat stays on its model, got ${reply.provider}/${reply.model}`);
-    assert(pi.shows(failure), "the failure line stays while the chat goes on");
+    await pi.prompt("fourth synthetic prompt delta");
+    await pi.type("/compact");
+    await waitForBox(pi, "Not compacted: broken answered with an error");
+    assert(pi.summaryRequests().at(-1) === "e2e-summary/broken", "the listed model is asked first again");
+    assert(pi.compactions().length === 1, "the choice was for one compaction only");
+  },
+
+  async "not-now-leaves-the-note-until-compact-once"(pi) {
+    pi.writeConfig(summarizedBy("e2e-summary/broken"));
+    await pi.start();
+    await seed(pi);
+    await pi.type("/compact");
+    await waitForBox(pi, "Not compacted: broken answered with an error");
+    pi.key("Enter");
+    await pi.waitFor(() => pi.summaryRequests().length === 2, "the second request");
+    await waitForBox(pi, "Not compacted: broken answered with an error");
+    assert(pi.summaryRequests().join() === "e2e-summary/broken,e2e-summary/broken", "Try again asks the listed model, not the chat model");
+    pi.key("Down", "Down");
+    pi.key("Enter");
+    await boxClosed(pi);
+    for (const line of BROKEN_NOTE) await pi.waitFor(() => pi.shows(line), `the note line "${line}"`);
+    assert(pi.shows("Not compacted: type /compact-once"), "the footer says what to type");
+    assert(!pi.shows("e2e provider failure"), "the note repeats no provider text");
+    await pi.prompt("third synthetic prompt gamma");
+    assert(pi.shows(BROKEN_NOTE[1]), "the note stays while the chat goes on");
+    assert(pi.compactions().length === 0, "Not now compacts nothing");
+    await pi.type("/compact-once");
+    await pi.waitFor(() => pi.compactions()[0], "the compaction by the chat model");
+    await pi.waitFor(() => !pi.shows("Not compacted"), "the note and footer to clear");
+  },
+
+  async "failed-automatic-compaction-opens-no-box"(pi) {
+    pi.writeConfig(summarizedBy("e2e-summary/broken"));
+    await pi.start();
+    for (let turn = 1; turn <= 6 && pi.summaryRequests().length === 0; turn++) {
+      await pi.prompt(`threshold synthetic prompt ${turn} ${"padding ".repeat(60)}`);
+      await pi.waitFor(() => pi.summaryRequests()[0], "an automatic compaction", 6_000).catch(() => undefined);
+    }
+    assert(pi.summaryRequests()[0] === "e2e-summary/broken", "Pi's threshold scheduler asked the listed model");
+    for (const line of ["Not compacted: broken answered with an error.", "To compact now with small: /compact-once"]) {
+      await pi.waitFor(() => pi.shows(line), `the note line "${line}"`);
+    }
+    assert(pi.shows("To compact now with small, type /compact-once."), "one red message says the way out");
+    assert(!pi.shows("Not now"), "no box opens unasked");
+    assert(pi.compactions().length === 0, "nothing by the chat model unasked");
+  },
+
+  async "failed-idle-compaction-opens-no-box"(pi) {
+    pi.writeConfig({
+      version: 2,
+      default: { summarizer: { mode: "specified", models: ["e2e-summary/broken"] }, idle: { enabled: false, minContextTokens: 1 } },
+    });
+    await pi.start();
+    await pi.type("/compact-idle on 1");
+    await pi.waitForPane((pane) => pane.includes("Idle compaction for all chats: on, after 1 min idle"), "the /compact-idle notice");
+    await seed(pi);
+    await pi.waitFor(() => pi.summaryRequests()[0], "the idle compaction", 90_000);
+    for (const line of BROKEN_NOTE.slice(0, 2)) await pi.waitFor(() => pi.shows(line), `the note line "${line}"`);
+    assert(pi.shows("To compact now with chat, type /compact-once."), "one red message says the way out");
+    assert(!pi.shows("Not now"), "no box opens unasked");
     assert(!pi.shows("e2e provider failure"), "provider text is not repeated");
-    pi.writeConfig(summarizedBy("e2e-summary/summary"));
-    await compactAndWait(pi);
-    await pi.waitFor(() => !pi.shows("Compaction failed:"), "the failure line to clear after a success");
+    assert(pi.summaryRequests().join() === "e2e-summary/broken" && pi.compactions().length === 0, "nothing by the chat model unasked");
   },
 
   async "broken-config-native-escape"(pi) {
@@ -252,8 +339,10 @@ const scenarios = {
       (pane) => /configuration is invalid: .*not valid JSON \(line \d+, column \d+\)/.test(pane.replace(/\s+/g, " ")),
       "the config diagnostic",
     );
-    await pi.waitForPane((pane) => pane.replace(/\s+/g, " ").includes("Compaction cancelled"), "Pi's own cancellation notice");
+    await waitForBox(pi, "Not compacted: the compactor settings are invalid");
     assert(pi.compactions().length === 0, "a broken config cancels compaction");
+    pi.key("Escape");
+    await boxClosed(pi);
     await pi.type("/compact-profile native");
     await pi.waitForPane((pane) => pane.includes("compaction now uses Pi's native behavior"), "the native override notice");
     const compaction = await compactAndWait(pi);
@@ -270,7 +359,7 @@ const scenarios = {
       (pane) => /configuration is invalid: .*has unknown field "unknownSetting"/.test(pane.replace(/\s+/g, " ")),
       "the unknown-field diagnostic naming unknownSetting",
     );
-    await pi.waitForPane((pane) => pane.replace(/\s+/g, " ").includes("Compaction cancelled"), "Pi's own cancellation notice");
+    await waitForBox(pi, "Not compacted: the compactor settings are invalid");
     assert(pi.compactions().length === 0, "a file naming an unknown setting cancels compaction");
   },
 

@@ -1,4 +1,5 @@
 import type { Summarizer } from "./config-schema.ts";
+import type { FailureReason } from "./failure.ts";
 
 export type ConfiguredSummarizer = Extract<Summarizer, { mode: "same-model" | "specified" }>;
 
@@ -25,11 +26,13 @@ export class CompactInputBudgetError extends Error {
 
 export class SummaryRejected extends Error {
   readonly reason: string;
+  readonly kind: FailureReason;
 
-  constructor(message: string, reason: string) {
+  constructor(message: string, reason: string, kind: FailureReason) {
     super(message);
     this.name = "SummaryRejected";
     this.reason = reason;
+    this.kind = kind;
   }
 }
 

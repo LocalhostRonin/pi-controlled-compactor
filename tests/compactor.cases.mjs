@@ -1,9 +1,10 @@
 /**
- * The compactor as a user meets it through pi's hook and the two slash commands: what it cancels, what it passes back
+ * The compactor as a user meets it through pi's hook and its slash commands: what it cancels, what it passes back
  * to pi, what it tells the user and what it writes to the user's configuration. The context, the pi extension API and
  * the summary adapter are fakes; the configuration files are real files in a temporary directory.
  */
 
+import { setImmediate } from "node:timers/promises";
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
@@ -17,12 +18,18 @@ import registerWithPiAgentDir, { registerControlledCompactor } from "../src/pi/e
 import { CONFIG_FILE_NAME } from "../src/store/config-files.ts";
 import { abortedSignal, assistantResponse, compactEvent, fakeModel, fakePi } from "./compaction-fakes.ts";
 
-const NATIVE = "To use Pi's own summary in this chat instead, type /compact-profile native, then /compact; /compact-profile reset restores inherited settings, so reselect any named profile.";
-const refused = (why) => `Configured compaction could not produce a summary (${why}); compaction was canceled and the chat is unchanged. ${NATIVE} To make that automatic, set failurePolicy to native.`;
 const UNAVAILABLE = "ghost/missing wrote no summary: it is not available";
-const overBudget = (writer) => `Configured compaction input exceeds the selected summarizer's context budget (${writer}); no summary was stored. ${NATIVE}`;
+const headline = (what) => `Not compacted: ${what}`;
+const offered = (what, again = "Try again") => [
+  `${headline(what)}\nYour chat is unchanged. Compacting once with ${CHAT} changes no setting.`,
+  [again, `Compact once with ${CHAT}, this chat's own model`, "Not now"],
+];
+const switchModel = (what, again = `Try ${CHAT} again`) => [
+  `${headline(what)}\nYour chat is unchanged. Switch this chat's model, then type /compact-once.`,
+  [again, "Not now"],
+];
 const INVALID_PREFIX = "Compaction profile configuration is invalid: ";
-const WAY_OUT = "Compaction was canceled. Fix the configuration, or run /compact-profile native to use Pi's native compaction in this session.";
+const WAY_OUT = "Compaction was canceled. Fix the configuration, or type /compact-once to compact with this chat's model.";
 const IDLE_USAGE = "Usage: /compact-idle [on [minutes]|off|status]";
 const CHAT = "chat/chat-model";
 const DEFAULT_IDLE = "on, after 60 min idle, at least 50000 context tokens";
@@ -46,6 +53,7 @@ async function fixture(t, { mode = "tui", projectTrusted = true, hasUI = mode ==
   const notified = [];
   const statuses = [];
   const widgets = [];
+  const boxes = [];
   const branch = [];
   const adapterRequests = [];
   const adapter = {
@@ -70,6 +78,7 @@ async function fixture(t, { mode = "tui", projectTrusted = true, hasUI = mode ==
       notify: (message, level) => { notified.push([message, level]); },
       setStatus: (key, text) => { statuses.push([key, text]); },
       setWidget: (key, lines) => { widgets.push([key, lines]); },
+      select: async (title, options) => { boxes.push([title, options]); return undefined; },
     },
     modelRegistry: {
       find: (provider, id) => models.get(`${provider}/${id}`),
@@ -85,14 +94,24 @@ async function fixture(t, { mode = "tui", projectTrusted = true, hasUI = mode ==
   };
   const pi = fakePi();
   registerControlledCompactor(pi.api, adapter, { agentDir });
-  const compactWith = (overrides = {}) => pi.handlers.get("session_before_compact")(compactEvent(overrides), context);
+  // pi reports every canceled compaction straight back as a failed one, with no error message of its own.
+  const compactWith = async (overrides = {}) => {
+    const event = compactEvent(overrides);
+    const result = await pi.handlers.get("session_before_compact")(event, context);
+    if (result?.cancel) await failed(undefined, false, event.reason);
+    await setImmediate();
+    return result;
+  };
   const run = (command, args) => pi.commands.get(command).handler(args, context);
   const persisted = async (event) => {
     await pi.handlers.get("session_compact")({ type: "session_compact", ...event }, context);
   };
   const saved = (result) => persisted({ fromExtension: result !== undefined, compactionEntry: { details: result?.compaction.details } });
-  const failed = (errorMessage, fromExtension = false) => pi.handlers.get("session_compact_failed")({ type: "session_compact_failed", errorMessage, fromExtension }, context);
-  return { root, cwd, agentDir, chat, alternate, context, notified, statuses, widgets, branch, adapter, adapterRequests, pi, compactWith, run, persisted, saved, failed };
+  const failed = async (errorMessage, fromExtension = false, reason = "manual") => {
+    await pi.handlers.get("session_compact_failed")({ type: "session_compact_failed", reason, errorMessage, fromExtension }, context);
+    await setImmediate();
+  };
+  return { root, cwd, agentDir, chat, alternate, context, notified, statuses, widgets, boxes, branch, adapter, adapterRequests, pi, compactWith, run, persisted, saved, failed };
 }
 
 const userFile = (fx) => join(fx.agentDir, CONFIG_FILE_NAME);
@@ -115,7 +134,8 @@ test("a configuration that cannot be read cancels compaction and tells the user 
   assert.deepEqual(await fx.compactWith(), { cancel: true });
   assert.deepEqual(fx.notified, [[`${INVALID_PREFIX}${userFile(fx)} is not valid JSON (line 1, column 2). ${WAY_OUT}`, "error"]]);
   assert.equal(fx.adapterRequests.length, 0);
-  assert.deepEqual(fx.statuses, [[COMPACT_FAILURE_STATUS_KEY, "Compaction failed: the settings are invalid"]], "no summarizer ran, so only the failure line is set");
+  assert.deepEqual(fx.boxes, [offered("the compactor settings are invalid")]);
+  assert.ok(fx.statuses.every(([key]) => key === COMPACT_FAILURE_STATUS_KEY), "no summarizer ran, so only the failure line is set");
 });
 
 test("an unreadable configuration file is reported by what the system said, and a bad layer of a readable one by its path", async (t) => {
@@ -211,21 +231,18 @@ test("a configured model that is not available cancels compaction, says why, and
   const fx = await fixture(t);
   await writeUser(fx, { version: 2, default: specified("ghost/missing") });
   assert.deepEqual(await fx.compactWith(), { cancel: true });
-  await fx.failed(undefined);
-  assert.deepEqual(fx.notified, [[refused(UNAVAILABLE), "error"]]);
-  assert.deepEqual(fx.statuses, [
-    [COMPACT_STATUS_KEY, "Manual compact (configured summarizer)"],
-    [COMPACT_FAILURE_STATUS_KEY, `Compaction failed: ${UNAVAILABLE}`],
-    [COMPACT_STATUS_KEY, undefined],
-  ]);
+  assert.deepEqual(fx.boxes, [offered("missing is not in your model list", "Try missing again")]);
+  assert.deepEqual(fx.notified, [], "the box says it, so nothing else does");
   assert.equal(fx.adapterRequests.length, 0);
+  const note = ["Not compacted: missing is not in your model list.", `To compact now with ${CHAT}: /compact-once`, "To try again: /compact"];
+  assert.deepEqual(fx.widgets.at(-1), ["Compaction", note]);
 
   await writeUser(fx, { version: 2, default: sameModel({ prompt: "summarize {{conversation}}" }) });
   const result = await fx.compactWith();
-  assert.equal(fx.statuses.filter(([key]) => key === COMPACT_FAILURE_STATUS_KEY).length, 1, "a run that has not been saved clears nothing");
+  assert.deepEqual(fx.statuses.filter(([key]) => key === COMPACT_FAILURE_STATUS_KEY).at(-1), [COMPACT_FAILURE_STATUS_KEY, "Not compacted: type /compact-once"], "a run that has not been saved clears nothing");
   await fx.saved(result);
   assert.deepEqual(fx.statuses.at(-1), [COMPACT_FAILURE_STATUS_KEY, undefined]);
-  assert.deepEqual(fx.widgets, [[COMPACT_STATUS_KEY, [`Compaction summary written by ${CHAT}.`]]]);
+  assert.deepEqual(fx.widgets.slice(-2), [["Compaction", undefined], [COMPACT_STATUS_KEY, [`Compaction summary written by ${CHAT}.`]]]);
 });
 
 test("with failurePolicy native a failed configured compaction hands over to pi, and the one notice says who wrote it and why", async (t) => {
@@ -240,23 +257,20 @@ test("with failurePolicy native a failed configured compaction hands over to pi,
   assert.equal(fx.notified.length, 1, "a cancelled compaction says nothing more");
 });
 
-test("when pi's own summary fails there is one error notice and a failure line, and a cancelled run has neither", async (t) => {
+test("when pi's own summary fails the chat model is named as the one that failed, and a cancelled run says nothing", async (t) => {
   const fx = await fixture(t);
   await fx.compactWith();
   await fx.failed(undefined);
   await fx.failed("Compaction failed: never announced by this run");
-  assert.deepEqual(fx.notified, []);
+  assert.deepEqual([fx.notified, fx.boxes, fx.statuses], [[], [], []]);
 
   await fx.compactWith();
   await fx.failed("Compaction failed: provider exploded: secret-token");
-  assert.deepEqual(fx.notified, [[`No compaction summary was written: Pi's own summary by ${CHAT} failed (the request failed). The chat is unchanged. Pi's error message shows the details.`, "error"]]);
-  assert.deepEqual(fx.statuses, [[COMPACT_FAILURE_STATUS_KEY, `Compaction failed: Pi's own summary by ${CHAT} failed (the request failed)`]]);
-
-  await writeUser(fx, { version: 2, default: specified("ghost/missing", { failurePolicy: "native" }) });
-  await fx.compactWith();
-  await fx.failed("Compaction failed: overloaded");
-  assert.deepEqual(fx.notified.at(-1), [`No compaction summary was written: ${UNAVAILABLE}, and Pi's own summary by ${CHAT} failed (the request failed). The chat is unchanged. Pi's error message shows the details.`, "error"]);
-  assert.deepEqual(fx.statuses.at(-1), [COMPACT_FAILURE_STATUS_KEY, `Compaction failed: ${UNAVAILABLE}, and Pi's own summary by ${CHAT} failed (the request failed)`]);
+  assert.deepEqual(fx.boxes, [switchModel(`${CHAT} answered with an error`)]);
+  assert.deepEqual(fx.notified, []);
+  assert.equal(JSON.stringify([fx.boxes, fx.widgets, fx.statuses]).includes("secret-token"), false);
+  assert.deepEqual(fx.widgets.at(-1), ["Compaction", [`Not compacted: ${CHAT} answered with an error.`, "Switch this chat's model, then type /compact-once."]]);
+  assert.deepEqual(fx.statuses.at(-1), [COMPACT_FAILURE_STATUS_KEY, "Not compacted: switch chat model"]);
 });
 
 test("a compaction no run of ours announced still gets one notice naming its writer", async (t) => {
@@ -274,8 +288,13 @@ test("a replacement prompt with no model and no chat model to fall back on cance
   await writeUser(fx, { version: 2, default: sameModel({ prompt: "summarize {{conversation}}" }) });
   fx.context.model = undefined;
   assert.deepEqual(await fx.compactWith(), { cancel: true });
-  assert.deepEqual(fx.notified, [[refused("the request to an unknown model failed"), "error"]]);
+  assert.deepEqual(fx.boxes, [["Not compacted: the summary model answered with an error\nYour chat is unchanged.", ["Try again", "Not now"]]]);
   assert.equal(fx.adapterRequests.length, 0);
+
+  await writeUser(fx, { version: 2, default: sameModel({ prompt: "summarize {{conversation}}", failurePolicy: "native" }) });
+  assert.equal(await fx.compactWith(), undefined);
+  await fx.saved();
+  assert.match(fx.widgets.at(-1)[1][0], /because the request to an unknown model failed\.$/);
 });
 
 test("a replacement prompt reaches the adapter with the chosen model, and the status names it by why compaction runs", async (t) => {
@@ -324,9 +343,9 @@ test("a result that is empty or moves pi's boundary is refused, and one that kee
   }
   assert.deepEqual(outcomes.slice(0, 4), [{ cancel: true }, { cancel: true }, { cancel: true }, { cancel: true }]);
   assert.ok(outcomes[4].compaction.summary.startsWith("ok\n\n"));
-  const failure = [refused(`the request to ${CHAT} failed`), "error"];
-  const empty = [refused(`${CHAT} wrote no summary: the reply was empty`), "error"];
-  assert.deepEqual(fx.notified, [empty, empty, failure, failure]);
+  const failure = switchModel(`${CHAT} answered with an error`);
+  const empty = switchModel(`${CHAT}'s reply was cut off or empty`);
+  assert.deepEqual(fx.boxes, [empty, empty, failure, failure]);
 });
 
 test("an adapter that throws cancels with a message that fits the failure, and says nothing once compaction is cancelled", async (t) => {
@@ -336,10 +355,10 @@ test("an adapter that throws cancels with a message that fits the failure, and s
   assert.deepEqual(await fx.compactWith(), { cancel: true });
   fx.adapter.behavior = async () => { throw new Error("provider exploded: secret-token"); };
   assert.deepEqual(await fx.compactWith(), { cancel: true });
-  assert.deepEqual(fx.notified, [[overBudget(CHAT), "error"], [refused(`the request to ${CHAT} failed`), "error"]]);
-  assert.equal(fx.notified.some(([message]) => message.includes("secret-token")), false, "provider detail never reaches the user");
+  assert.deepEqual(fx.boxes, [switchModel(`this chat is too large for ${CHAT}`), switchModel(`${CHAT} answered with an error`)]);
+  assert.equal(JSON.stringify(fx.boxes).includes("secret-token"), false, "provider detail never reaches the user");
   assert.deepEqual(await fx.compactWith({ signal: abortedSignal() }), { cancel: true });
-  assert.equal(fx.notified.length, 2);
+  assert.equal(fx.boxes.length, 2);
 
   await writeUser(fx, { version: 2, default: sameModel({ prompt: "summarize {{conversation}}", failurePolicy: "native" }) });
   assert.equal(await fx.compactWith(), undefined);
@@ -613,7 +632,7 @@ test("the extension's entry point reads the configuration from pi's agent direct
   const fx = await fixture(t);
   const pi = fakePi();
   registerWithPiAgentDir(pi.api);
-  assert.deepEqual([...pi.commands.keys()], ["compact-profile", "compact-idle"]);
+  assert.deepEqual([...pi.commands.keys()], ["compact-profile", "compact-once", "compact-idle"]);
   await pi.commands.get("compact-idle").handler("status", fx.context);
   assert.deepEqual(fx.notified, [[`Idle compaction for all chats: ${DEFAULT_IDLE}.\nThis session (chat/chat-model): ${DEFAULT_IDLE}.`, "info"]]);
 });
@@ -641,7 +660,7 @@ test("the notice and the failure name the model that was asked, even when the ch
     throw new Error("network");
   };
   await failing.compactWith();
-  assert.deepEqual(failing.notified, [[refused(`the request to ${CHAT} failed`), "error"]]);
+  assert.equal(failing.boxes[0][0].split("\n")[0], headline(`${CHAT} is not answering`));
 });
 
 test("a virtual chat model is named as a route, not as the model that wrote", async (t) => {
@@ -664,32 +683,40 @@ test("a summary pi could not save is reported, the extension's and another's ali
   await writeUser(fx, { version: 2, default: REPLACEMENT });
   await fx.compactWith();
   await fx.failed("Compaction failed: ENOSPC: no space left on device, write", true);
-  assert.deepEqual(fx.notified, [["No compaction summary was stored: the summary could not be saved. Pi's error message shows the cause.", "error"]]);
-  assert.deepEqual(fx.statuses, [[COMPACT_FAILURE_STATUS_KEY, "Compaction failed: the summary could not be saved"]]);
+  assert.deepEqual(fx.boxes, [["Not compacted: the summary could not be saved\nYour chat is unchanged.", [`Try ${CHAT} again`, "Not now"]]]);
+  assert.deepEqual(fx.statuses.at(-1), [COMPACT_FAILURE_STATUS_KEY, "Not compacted: type /compact"]);
+
+  await writeUser(fx, { version: 2, default: native });
+  await fx.compactWith();
+  await fx.failed("Compaction failed: ENOSPC: no space left on device, write");
+  assert.equal(fx.boxes.length, 2);
+  assert.deepEqual(fx.boxes[1], ["Not compacted: the summary could not be saved\nYour chat is unchanged.", [`Try ${CHAT} again`, "Not now"]]);
 });
 
 test("pi's own failure says what kind it was, with the configured model's reason first, and repeats no provider text", async (t) => {
   const causes = [
-    ["Summarization failed: generation hit the token cap and the summary is incomplete", "its reply was cut off at the token limit"],
-    ["Turn prefix summarization attempted to call a tool", "its reply tried to call a tool"],
-    ["No API key found for chat.", "no usable sign-in or API key"],
-    ["ENOSPC: no space left on device, write", "the summary could not be saved"],
-    ["Summarization failed: 500 secret-token", "the request failed"],
+    ["Summarization failed: generation hit the token cap and the summary is incomplete", `${CHAT}'s reply was cut off or empty`],
+    ["No API key found for chat.", `${CHAT} has no sign-in`],
+    ["429 rate limit exceeded for secret-token", `${CHAT} hit its usage limit`],
+    ["400 maximum context length is 1000 tokens", `this chat is too large for ${CHAT}`],
+    ["Connection error.", `${CHAT} is not answering`],
+    ["Summarization failed: 500 secret-token", `${CHAT} answered with an error`],
   ];
-  for (const [errorMessage, cause] of causes) {
+  for (const [errorMessage, what] of causes) {
     const fx = await fixture(t, { mode: "rpc" });
     await fx.compactWith();
     await fx.failed(`Compaction failed: ${errorMessage}`);
-    const why = `Pi's own summary by ${CHAT} failed (${cause})`;
-    assert.deepEqual(fx.notified, [[`No compaction summary was written: ${why}. The chat is unchanged. Pi's error message shows the details.`, "error"]]);
-    assert.deepEqual(fx.statuses, [[COMPACT_FAILURE_STATUS_KEY, `Compaction failed: ${why}`]]);
+    assert.deepEqual(fx.boxes, [switchModel(what)], errorMessage);
   }
 
   const both = await fixture(t, { mode: "rpc" });
   await writeUser(both, { version: 2, default: specified("ghost/missing", { failurePolicy: "native" }) });
   await both.compactWith();
   await both.failed("Compaction failed: Summarization failed: overloaded");
-  assert.deepEqual(both.statuses, [[COMPACT_FAILURE_STATUS_KEY, `Compaction failed: ${UNAVAILABLE}, and Pi's own summary by ${CHAT} failed (the request failed)`]]);
+  assert.deepEqual(both.boxes, [[
+    `${headline(`${CHAT} answered with an error`)}\nTried first: missing is not in your model list.\nYour chat is unchanged. Switch this chat's model, then type /compact-once.`,
+    ["Try missing again", "Not now"],
+  ]]);
 });
 
 test("print and json stay silent even when a host has bound a UI to them", async (t) => {
@@ -699,7 +726,7 @@ test("print and json stay silent even when a host has bound a UI to them", async
     await fx.compactWith();
     await writeUser(fx, { version: 2, default: REPLACEMENT });
     await fx.saved(await fx.compactWith());
-    assert.deepEqual([fx.notified, fx.statuses, fx.widgets], [[], [], []], mode);
+    assert.deepEqual([fx.notified, fx.statuses, fx.widgets, fx.boxes], [[], [], [], []], mode);
   }
 });
 
@@ -708,7 +735,7 @@ test("a replacement summary that is too long once its recovery section is added 
   await writeUser(fx, { version: 2, default: REPLACEMENT });
   fx.adapter.behavior = summaryOf("x".repeat(MAX_REPLACEMENT_SUMMARY_CHARS - 1));
   assert.deepEqual(await fx.compactWith(), { cancel: true });
-  assert.deepEqual(fx.notified.at(-1), [refused(`${CHAT} wrote no summary: the summary was over the length limit`), "error"]);
+  assert.deepEqual(fx.boxes.at(-1), switchModel(`${CHAT}'s summary was too long`));
 });
 
 test("a failed idle compaction is reported once, without the provider's text", async (t) => {

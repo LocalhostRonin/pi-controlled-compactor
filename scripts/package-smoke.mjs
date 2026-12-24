@@ -70,11 +70,11 @@ try {
   });
   const events = [...handlers.keys()].sort();
   const expected = [
-    "agent_end", "agent_start", "input", "model_select",
+    "agent_end", "agent_settled", "agent_start", "input", "model_select",
     "session_before_compact", "session_compact", "session_compact_failed", "session_shutdown",
   ];
   if (JSON.stringify(events) !== JSON.stringify(expected)) fail(`unexpected event handlers: ${events.join(", ")}`);
-  if (JSON.stringify([...commands].sort()) !== JSON.stringify(["compact-idle", "compact-profile"])) fail(`unexpected commands: ${commands.join(", ")}`);
+  if (JSON.stringify([...commands].sort()) !== JSON.stringify(["compact-idle", "compact-once", "compact-profile"])) fail(`unexpected commands: ${commands.join(", ")}`);
 
   // 4) zero-config yields to Pi without touching a model
   const untouched = () => fail("zero-config compaction touched the model registry or UI");

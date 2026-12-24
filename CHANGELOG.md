@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- A choice box after a typed `/compact` fails, also when Pi's own summary fails: try the listed model again, compact
+  once with the chat's own model, or not now. When the chat's own model failed, it says to switch models instead
+  of offering the one-time choice.
+- `/compact-once`: one compaction by the chat's own model, changing no setting or profile choice. Pi saves the
+  summary as usual.
+- A note above the input that says how to compact, until a compaction succeeds.
+
+### Changed
+- A failed compaction says why in a short fixed reason and how to compact, in place of an error notice that named
+  `/compact-profile native`. The `Compaction failed: ...` status line now reads `Not compacted: ...`.
+- Automatic and idle failures show one error message until a compaction succeeds.
+
 ## [0.1.1] - 2026-12-24
 
 ### Added

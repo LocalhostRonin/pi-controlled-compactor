@@ -22,6 +22,7 @@ import {
   SummaryRejected,
 } from "../core/summary.ts";
 import { stripRecoveryBlocks } from "../core/recovery.ts";
+import { reasonFromReply } from "../core/failure.ts";
 import type { ConfiguredSummarizer, PromptSummarizer } from "../core/summary.ts";
 import { readContextWindow } from "./model-window.ts";
 
@@ -64,13 +65,14 @@ function textContent(response: CompactResponse): string {
 function assertFinalResponse(response: CompactResponse, label: string): string {
   if (response.stopReason !== "stop") {
     const reason = response.stopReason === "length" ? "the reply was cut off at its length limit" : "the request ended with an error";
-    throw new SummaryRejected(`Compact ${label} summary ended with ${response.stopReason}`, reason);
+    const kind = response.stopReason === "length" ? "cut" : reasonFromReply(response.errorMessage ?? "");
+    throw new SummaryRejected(`Compact ${label} summary ended with ${response.stopReason}`, reason, kind);
   }
   if (response.content.some((block) => block.type === "toolCall")) {
-    throw new SummaryRejected(`Compact ${label} summary attempted to call a tool`, "the reply tried to call a tool");
+    throw new SummaryRejected(`Compact ${label} summary attempted to call a tool`, "the reply tried to call a tool", "errored");
   }
   const text = stripRecoveryBlocks(textContent(response));
-  if (!text) throw new SummaryRejected(`Compact ${label} summary was empty`, "the reply was empty");
+  if (!text) throw new SummaryRejected(`Compact ${label} summary was empty`, "the reply was empty", "cut");
   return text;
 }
 
@@ -228,9 +230,9 @@ export const promptSummaryAdapter: CompactSummaryAdapter = {
       Math.floor(0.8 * prep.settings.reserveTokens),
       model.maxTokens > 0 ? model.maxTokens : Number.POSITIVE_INFINITY,
     );
-    if (maxTokens <= 0) throw new Error("Compact replacement prompt has no output-token budget");
+    if (maxTokens <= 0) throw new CompactInputBudgetError("Compact replacement prompt has no output-token budget");
     const reading = readContextWindow(model);
-    if (reading.kind === "unknown") throw new Error("Compact replacement prompt model has an invalid context window");
+    if (reading.kind === "unknown") throw new CompactInputBudgetError("Compact replacement prompt model has an invalid context window");
     const maxInputChars = Math.max(0, (ContextWindow.tokensOf(reading.window) - maxTokens) * 3 - REPLACEMENT_SYSTEM_PROMPT.length);
     if (prompt.length > maxInputChars) {
       throw new CompactInputBudgetError(`Compact replacement request is ${prompt.length} characters; model input budget is ${maxInputChars}`);
@@ -258,6 +260,7 @@ export const promptSummaryAdapter: CompactSummaryAdapter = {
       throw new SummaryRejected(
         `Compact replacement summary exceeds the ${MAX_REPLACEMENT_SUMMARY_CHARS}-character output limit`,
         "the summary was over the length limit",
+        "too-long",
       );
     }
 

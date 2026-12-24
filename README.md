@@ -5,7 +5,8 @@
 
 Choose the model and the prompt [Pi](https://pi.dev) uses when it compacts a session, and optionally
 compact an idle session once its prompt cache has gone cold. With no configuration Pi compacts exactly as it
-always does, and the extension only says who wrote the summary. See [Install](#install).
+always does; the extension says who wrote the summary and, when a compaction fails, [how to compact](#failures).
+See [Install](#install).
 
 This is a fork of [Maolon/pi-simple-compact](https://github.com/Maolon/pi-simple-compact), MIT licensed. Its releases are
 listed in [CHANGELOG](CHANGELOG.md) under its own name, and its credit is in [Credit and repository](#credit-and-repository).
@@ -24,8 +25,9 @@ current chat model and its built-in prompt. That is a good default, but sometime
   come back to a short summary instead. Turn it on with `/compact-idle on`.
 
 pi-controlled-compactor works **only around compaction**. It never changes your chat model, thinking level, Pi's own
-trigger thresholds, tools, session history, `/tree` branch summaries or any other hook. The one trigger it adds,
-idle compaction, is off until you turn it on.
+trigger thresholds, tools, session history, `/tree` branch summaries or any other hook. The only compaction it starts
+unasked is idle compaction, which is off until you turn it on. [`/compact-once`](#compact-once) and the choices
+offered after a failed compaction start one when you ask.
 
 ## How it works
 
@@ -41,6 +43,8 @@ idle compaction, is off until you turn it on.
                                    │
                                    ▼
                one summary + Pi's own boundary ──► Pi stores it as a normal compaction entry
+
+ /compact-once or the one-time choice ──► the chat's own model instead of a listed one, stored the same way
 ```
 
 Pi still prepares the compaction: which messages are summarized, where the retained tail starts and how many tokens
@@ -81,8 +85,8 @@ Do not use `pi install git:...` with this repository. Pi reports success but loa
 After updating a clone, run `npm ci && npm run build` again, then restart Pi. To try it for one run without
 installing, use `pi -e /absolute/path/to/pi-controlled-compactor`.
 
-Until you add a profile, the only change is the notice described under
-[After a compaction](#after-a-compaction).
+Until you add a profile, compaction itself is unchanged. You see the notice described under
+[After a compaction](#after-a-compaction) and, after a failed compaction, what [Failures](#failures) describes.
 
 ## Quick start
 
@@ -349,22 +353,64 @@ of context. One idle period compacts at most once. Print and JSON runs never sch
 A configured compaction is rejected when the summarizer returns no text, stops because of a length limit, errors,
 is aborted or tries to call a tool. A partial summary is never stored.
 
-- **`failurePolicy: "fail"` (default).** Compaction is canceled, the chat is unchanged and an error notice says
-  why. To let Pi summarize that chat with its chat model, type `/compact-profile native`, then `/compact`;
-  `/compact-profile reset` restores the inherited settings; select a named profile again if you used one. Pi does not
-  silently fall back to its native summarizer, because that would send your history to a model you did not choose for
-  compaction. Pi reports this cancellation as `aborted` in `session_compact_failed`.
+With the default `failurePolicy: "fail"`, compaction is canceled and the chat is unchanged. Pi does not silently fall
+back to its native summarizer, because that would send your history to a model you did not choose for compaction.
+Pi reports this cancellation as `aborted` in `session_compact_failed`.
+
+### After a typed `/compact` fails
+
+A box says what happened and offers a way to compact right then:
+
+```
+Not compacted: gemini-3.8-flash is not answering
+Your chat is unchanged. Compacting once with gpt-6-astra changes no setting.
+
+  Try gemini-3.8-flash again
+  Compact once with gpt-6-astra, this chat's own model
+  Not now
+```
+
+Until a compaction succeeds, a note above the input and the footer line `Not compacted: type /compact-once` stay in
+the chat.
+
+The reason is one of a fixed set: the model is not answering, answered with an error, is not in your model list, has
+no sign-in or hit its usage limit; its reply was cut off or empty, or its summary was too long; the chat is too
+large for it; the summary could not be saved; or the compactor settings are invalid, or no longer block a
+retry. The plugin's own messages never contain provider text.
+When the model that failed is the chat's own, there is no one-time choice: switch this chat's model, then type
+`/compact-once`. A choice that would ask a model the box did not name asks nothing, and the box is shown again naming
+the current one. One case names none: after a summary could not be saved and compaction was then switched to native, the
+box shown again can offer only Not now.
+
+### `/compact-once`
+
+Compacts this chat once with its own model, whether or not anything failed. It changes no setting and no profile
+choice, and Pi saves the summary like any other compaction. The next compaction asks the model you listed first. A
+configured replacement `prompt` is still used. If the plugin's size check finds the chat too large for that request,
+Pi's own summary by the chat model is tried instead. If that fails too, Pi prints its own error, which can include
+the provider's reply. Text typed after the command is passed on like text after `/compact`. Typed during a
+reply, it waits for the reply to end; if the chat's model changes before then, nothing is compacted. While Pi is
+already compacting, it asks you to type it again when that finishes. Escape stops the compaction.
+
+### Automatic and idle compaction
+
+No box opens. One error message says how to compact, the first time only until a compaction succeeds, and the note
+and footer line stay.
+
+### Other cases
+
 - **`failurePolicy: "native"`.** Pi runs its native compaction instead, and the line after it says that Pi wrote the
   summary and why. A real cancellation (Escape) never falls back.
-- **Invalid configuration** cancels compaction with a notice that names the file and, where possible, the line and
+- **Invalid configuration** cancels compaction. A notice names the file and, where possible, the line and
   column or the field, never its contents. A file with many errors shows the first five and how many more there are.
   A file without `"version": 2` was written for an earlier release: it is refused, nothing is migrated, and the notice
-  says to add `"version": 2` and write the settings as shown here. Fix the file or run `/compact-profile native`.
+  says to add `"version": 2` and write the settings as shown here. Fix the file, or type `/compact-once`.
+  `/compact-profile native` still returns the session to Pi's own compaction.
+- **Pi's own summary fails.** The same box, note and footer line are shown. The model that failed is then the
+  chat's own, so the box has no one-time choice.
 
-When no summary could be written, including when Pi's own summary fails, a `Compaction failed: ...` status line
-stays in that chat until a compaction succeeds. It is not saved in the session, so restarting Pi drops it. A host
-that keeps status lines across an extension reload shows it until the next compaction succeeds. JSON and print runs
-show neither the notice nor the line.
+The note and footer line are not saved in the session, so restarting Pi drops them. A host that keeps them across an
+extension reload shows them until the next compaction succeeds. JSON and print runs show no box, note or notice.
 
 The model-only and replacement-prompt strategies are not split into parts. If the history does not fit the
 summarizer's context window, they fail before any request. Pick a summarizer with
@@ -375,29 +421,33 @@ a large enough window, or set `failurePolicy: "native"`.
 While a configured compaction runs, the footer shows `Manual compact (<model>)`, `Auto compact (<model>)` or, for
 [idle compaction](#idle-compaction), `Idle compact (<model>)`. The status
 disappears when compaction finishes, fails or is canceled. Native compaction never shows it, and print, JSON and RPC
-modes never show the running status. The writer line and the failure line are described under
+modes never show the running status. The writer line and the failure note are described under
 [After a compaction](#after-a-compaction) and [Failures](#failures).
 
 ## Data and privacy
 
-- The extension makes model requests only when a profile asks for them, and only during compaction.
+- The extension makes model requests only during a compaction: the compactions a profile asks for, and one
+  compaction by the chat's own model when you type `/compact-once` or choose it in the box. A compaction that splits
+  a turn can take two requests.
 - It sends only the material of the compaction being run, and only to the providers you configured.
-- Notices and status lines contain no conversation text, provider responses or credentials.
+- The extension's notices and status lines contain no conversation text, provider responses or credentials. When Pi's
+  own summary fails, Pi prints its own error, which can include the provider's reply.
 - The recovery section repeats your own messages and the transcript path inside the summary, so the chat model
   receives them with the summary.
-- It stores only the per-session profile choice and the compaction result Pi already stores.
+- It stores only the per-session profile choice. The summary is saved by Pi as part of the compaction result, also
+  for a one-time compaction.
 
 ## Status
 
-0.1.1 is an early release of this fork. Built and tested as described below. Untested with real providers: overflow-triggered compaction, and idle compaction against a provider's cache expiry. Not included: the reconciliation pass named below. Not in 0.1.1, under review: if a separate summarizer fails during /compact, you can choose to compact once with the chat model.
+0.1.1 is an early release of this fork. Built and tested as described below. Untested with real providers: overflow-triggered compaction, and idle compaction against a provider's cache expiry. Not included: the reconciliation pass named below. Added after 0.1.1 and not yet released: if a separate summarizer fails during /compact, you can choose to compact once with the chat model.
 
 - **Tested automatically:** every strategy, profile precedence, project trust gating, session profiles across
   restarts, failures, cancellation and status cleanup. The tests use a real Pi `AgentSession` and fake
-  providers. A tmux suite drives the real Pi TUI with offline providers through native, model-only, failing,
-  broken-config, automatic-threshold, idle-compaction (`/compact-idle on`, then an idle compaction after one
+  providers. A tmux suite drives the real Pi TUI with offline providers through native, model-only, failing (the box,
+  `/compact-once`, failed automatic and idle compactions), broken-config, automatic-threshold, idle-compaction (`/compact-idle on`, then an idle compaction after one
   minute), edited-model-name and restart scenarios. The offline suites run against Pi 1.11.0.
 - **Tested with real models:** in a trial, the maintainer compacted constructed Claude and GPT trial chats with a local Qwen model
-  writing the summaries, on Pi 1.11.0, on an earlier build with the same plugin source. The trial chats were built for the test, not
+  writing the summaries, on Pi 1.11.0, on an earlier build, before the failure box and `/compact-once` were added. The trial chats were built for the test, not
   taken from everyday use, and no real-model run on Linux is recorded yet. The upstream project tried a few real providers.
   Overflow-triggered compaction has not been reproduced with a real provider. Idle compaction has not yet been run against a real
   provider's cache expiry; `afterIdleMinutes` is your statement of the cache retention.

@@ -1,7 +1,8 @@
 /**
- * The ports the adapter hands to every module but the compaction owner carry no compact member, and the compact
- * capability reaches pi's compact only through the idle scheduler's timer. The fake context's compact is a spy:
- * the tests walk every port for the name, call every member, and drive every handler and command.
+ * The ports the adapter hands to every module but the compaction owner carry no compact member. The compact
+ * capability is passed on its own, and reaches pi's compact through the idle scheduler's timer, a box choice or
+ * /compact-once. The fake context's compact is a spy: the tests walk every port for the name, call every member, and
+ * drive every handler and the profile and idle commands.
  */
 
 import test, { mock } from "node:test";
@@ -15,9 +16,9 @@ import { createIdleCompactScheduler } from "../src/pi/idle-compact.ts";
 import { compactEvent, fakePi, preparation } from "./compaction-fakes.ts";
 
 const IDLE_MINUTES = 1;
-const EVERY_HANDLER = ["session_before_compact", "session_compact", "session_compact_failed", "session_shutdown", "agent_end", "agent_start", "input", "model_select"];
+const EVERY_HANDLER = ["session_before_compact", "session_compact", "session_compact_failed", "session_shutdown", "agent_end", "agent_start", "input", "agent_settled", "model_select"];
 
-const SESSION_MEMBERS = ["customEntries", "cwd", "findModel", "getContextUsage", "hasPendingMessages", "hasUI", "isIdle", "isProjectTrusted", "mode", "model", "notify", "sessionId", "setStatus", "setWidget", "summarizer", "transcriptPath"];
+const SESSION_MEMBERS = ["chatModel", "choose", "customEntries", "cwd", "findModel", "getContextUsage", "hasPendingMessages", "hasUI", "isIdle", "isProjectTrusted", "mode", "model", "notify", "sessionId", "setStatus", "setWidget", "summarizer", "transcriptPath"];
 const SUMMARIZER_MEMBERS = ["complete", "streamSimple", "thinkingLevel"];
 
 const CHAT_MODEL = { provider: "chat", id: "chat-model", contextWindow: 32768, maxTokens: 4096, reasoning: false };
@@ -36,6 +37,7 @@ function fakeContext() {
       notify: (message, level) => { notified.push([message, level]); },
       setStatus: (key, text) => { statuses.push([key, text]); },
       setWidget: () => undefined,
+      select: async () => undefined,
     },
     modelRegistry: {
       find: () => CHAT_MODEL,
@@ -156,7 +158,7 @@ async function emptyAgentDir() {
   return mkdtemp(join(tmpdir(), "psc-port-"));
 }
 
-test("no handler or command but the idle timer reaches the context's compact", async (t) => {
+test("handlers and the profile and idle commands never reach the context's compact", async (t) => {
   const agentDir = await emptyAgentDir();
   t.after(() => rm(agentDir, { recursive: true, force: true }));
   const { context, compact } = fakeContext();
@@ -164,7 +166,7 @@ test("no handler or command but the idle timer reaches the context's compact", a
   const pi = fakePi();
   registerControlledCompactor(pi.api, undefined, { agentDir });
   assert.deepEqual([...pi.handlers.keys()], EVERY_HANDLER);
-  assert.deepEqual([...pi.commands.keys()], ["compact-profile", "compact-idle"]);
+  assert.deepEqual([...pi.commands.keys()], ["compact-profile", "compact-once", "compact-idle"]);
 
   assert.equal(await pi.handlers.get("session_before_compact")(compactEvent({ preparation: preparation({ messagesToSummarize: [], fileOps: { read: new Set(), written: new Set(), edited: new Set() } }) }), context), undefined);
   for (const name of EVERY_HANDLER.filter((handler) => handler !== "session_before_compact")) {
@@ -211,7 +213,7 @@ function schedulerFixture(policy) {
 const POLICY = { afterIdleMinutes: IDLE_MINUTES, minContextTokens: 1 };
 const ONE_IDLE_PERIOD = IDLE_MINUTES * 60_000;
 
-test("the scheduler's timer is the one place the capability reaches the context's compact, with the request and nothing else", async (t) => {
+test("the scheduler's timer reaches the context's compact with the request and nothing else", async (t) => {
   mock.timers.enable({ apis: ["setTimeout"] });
   t.after(() => mock.timers.reset());
   const { compact, reports, scheduler, schedule } = schedulerFixture(POLICY);

@@ -172,11 +172,11 @@ test("a model with no usable context window, or a reserve with no room for outpu
   for (const contextWindow of [0, Number.NaN, Number.POSITIVE_INFINITY]) {
     await assert.rejects(
       promptSummaryAdapter.summarize(request(session, { model: fakeModel("other", "bad", { contextWindow }) })),
-      { message: "Compact replacement prompt model has an invalid context window" },
+      { name: "CompactInputBudgetError", message: "Compact replacement prompt model has an invalid context window" },
     );
   }
   const noRoom = compactEvent({ preparation: preparation({ settings: { enabled: true, reserveTokens: 0, keepRecentTokens: 100 } }) });
-  await assert.rejects(promptSummaryAdapter.summarize(request(session, { event: noRoom })), { message: "Compact replacement prompt has no output-token budget" });
+  await assert.rejects(promptSummaryAdapter.summarize(request(session, { event: noRoom })), { name: "CompactInputBudgetError", message: "Compact replacement prompt has no output-token budget" });
   assert.equal(session.completed.length, 0);
 });
 

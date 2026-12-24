@@ -11,6 +11,7 @@ export interface IdlePort {
 }
 
 export interface CompactRequest {
+  customInstructions?: string;
   onComplete(): void;
   onError(error: Error): void;
 }

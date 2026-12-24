@@ -33,7 +33,7 @@ async function writeProfile(cwd: string, profile: unknown): Promise<void> {
 }
 
 interface UICall {
-  method: "setStatus" | "setWidget" | "notify";
+  method: "setStatus" | "setWidget" | "notify" | "select";
   args: unknown[];
 }
 
@@ -41,7 +41,7 @@ interface UICall {
 function recordingUI(): { ui: ExtensionUIContext; calls: UICall[] } {
   const calls: UICall[] = [];
   const ui = {
-    select: async () => undefined,
+    select: async (...args: unknown[]) => { calls.push({ method: "select", args }); return undefined; },
     confirm: async () => false,
     input: async () => undefined,
     notify: (...args: unknown[]) => { calls.push({ method: "notify", args }); },
@@ -189,17 +189,13 @@ test("a fail-closed configured failure clears the status without a success notic
     await assert.rejects(harness.session.compact(), /Compaction cancelled/);
     assert.equal(getCompactionEntries(harness).length, 0);
 
-    const statusCalls = calls.filter((call) => call.method === "setStatus");
-    assert.deepEqual(statusCalls, [
-      { method: "setStatus", args: ["pi-controlled-compactor", `Manual compact (${OFFLINE_MODEL_ID})`] },
-      { method: "setStatus", args: ["pi-controlled-compactor:failed", `Compaction failed: ${CHAT} wrote no summary: the reply was empty`] },
-      { method: "setStatus", args: ["pi-controlled-compactor", undefined] },
-    ]);
-    const notified = calls.filter((call) => call.method === "notify").map((call) => call.args.join(" "));
-    assert.equal(notified.length, 1);
-    assert.match(notified[0]!, /could not produce a summary/);
-    assert.ok(!notified[0]!.includes("FAIL_CLOSED_STATUS_TASK_FACT"), "sanitized notice must not leak transcript text");
-    assert.ok(!notified.some((line) => line.includes("complete")), "no success notice may appear");
+    assert.deepEqual(calls.filter((call) => call.method === "select").map((call) => call.args.slice(0, 2)), [[
+      `Not compacted: ${OFFLINE_MODEL_ID}'s reply was cut off or empty\nYour chat is unchanged. Switch this chat's model, then type /compact-once.`,
+      [`Try ${OFFLINE_MODEL_ID} again`, "Not now"],
+    ]]);
+    assert.deepEqual(calls.filter((call) => call.args[0] === "pi-controlled-compactor").map((call) => call.args[1]), [`Manual compact (${OFFLINE_MODEL_ID})`, undefined]);
+    assert.deepEqual(calls.filter((call) => call.method === "notify"), [], "the box is the one report");
+    assert.ok(!JSON.stringify(calls).includes("FAIL_CLOSED_STATUS_TASK_FACT"), "nothing shown may carry transcript text");
   } finally {
     await harness.close();
   }
@@ -256,19 +252,19 @@ test("a failure line stays in the chat until a compaction succeeds, and an edite
     ]);
 
     await assert.rejects(harness.session.compact(), /Compaction cancelled/);
-    assert.deepEqual(failureLine(), ["Compaction failed: ghost/missing wrote no summary: it is not available"]);
+    assert.equal(failureLine().at(-1), "Not compacted: type /compact-once");
 
     await writeProfile(harness.cwd, named(SUMMARIZER));
     harness.summarizerProvider.setResponses(Array.from({ length: 2 }, () => () => fauxAssistantMessage("SUMMARY_BODY")));
     await harness.session.compact();
-    assert.deepEqual(failureLine(), ["Compaction failed: ghost/missing wrote no summary: it is not available", undefined]);
+    assert.equal(failureLine().at(-1), undefined);
     assert.deepEqual(calls.at(-1), { method: "notify", args: [`Compaction summary written by ${SUMMARIZER}.`, "info"] });
   } finally {
     await harness.close();
   }
 });
 
-test("when pi's own summary fails, the chat says so once and keeps the failure line", async () => {
+test("when pi's own summary by the chat model fails, one box says to switch models and offers no one-time choice", async () => {
   const harness = await createOfflineCompactionHarness({
     keepRecentTokens: 8,
     createExtensions: (paths) => [compactorExtension(paths)],
@@ -283,10 +279,12 @@ test("when pi's own summary fails, the chat says so once and keeps the failure l
 
     await assert.rejects(harness.session.compact());
 
-    assert.deepEqual(calls, [
-      { method: "notify", args: [`No compaction summary was written: Pi's own summary by ${CHAT} failed (its reply was cut off at the token limit). The chat is unchanged. Pi's error message shows the details.`, "error"] },
-      { method: "setStatus", args: ["pi-controlled-compactor:failed", `Compaction failed: Pi's own summary by ${CHAT} failed (its reply was cut off at the token limit)`] },
-    ]);
+    assert.deepEqual(calls.filter((call) => call.method === "select").map((call) => call.args.slice(0, 2)), [[
+      `Not compacted: ${OFFLINE_MODEL_ID}'s reply was cut off or empty\nYour chat is unchanged. Switch this chat's model, then type /compact-once.`,
+      [`Try ${OFFLINE_MODEL_ID} again`, "Not now"],
+    ]]);
+    assert.deepEqual(calls.filter((call) => call.method === "notify"), []);
+    assert.equal(calls.filter((call) => call.args[0] === "pi-controlled-compactor:failed").at(-1)?.args[1], "Not compacted: switch chat model");
   } finally {
     await harness.close();
   }

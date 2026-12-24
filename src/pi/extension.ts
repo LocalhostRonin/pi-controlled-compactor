@@ -44,6 +44,8 @@ export function sessionPortOf(context: ExtensionContext): SessionPort {
     customEntries: () => context.sessionManager.getBranch().filter((entry) => entry.type === "custom"),
     transcriptPath: () => context.sessionManager.getSessionFile(),
     summarizer: summarizerPortOf(context),
+    chatModel: () => context.model && { key: `${context.model.provider}/${context.model.id}`, name: context.model.name },
+    choose: (title, options) => context.ui.select(title, options),
   };
 }
 
@@ -76,19 +78,29 @@ export function registerControlledCompactor(
 
   pi.on("session_before_compact", (event, context) => compactor.beforeCompact(event, sessionPortOf(context)));
   pi.on("session_compact", (event, context) => compactor.afterCompact(event, sessionPortOf(context)));
-  pi.on("session_compact_failed", (event, context) => compactor.afterCompactFailed(event, sessionPortOf(context)));
+  pi.on("session_compact_failed", (event, context) =>
+    compactor.afterCompactFailed(event, sessionPortOf(context), compactCapabilityOf(context)));
   pi.on("session_shutdown", (_event, context) => compactor.afterShutdown(sessionPortOf(context)));
 
   pi.on("agent_end", (_event, context) => idle.schedule(sessionPortOf(context), compactCapabilityOf(context)));
-  pi.on("agent_start", () => idle.cancel());
+  pi.on("agent_start", () => compactor.beforeReply());
   pi.on("input", (_event, context) => {
     compactor.afterInput(sessionPortOf(context));
   });
-  pi.on("model_select", () => idle.cancel());
+  pi.on("agent_settled", (_event, context) => compactor.afterReply(compactCapabilityOf(context)));
+  pi.on("model_select", (_event, context) => compactor.afterModelSelect(sessionPortOf(context)));
 
   pi.registerCommand("compact-profile", {
     description: "Set or clear the current session's controlled-compactor profile",
     handler: async (args, context) => compactor.profileCommand(args, commandPortOf(context, pi)),
+  });
+
+  pi.registerCommand("compact-once", {
+    description: "Compact this chat once with its own model. Changes no setting",
+    handler: (args, context) => {
+      compactor.onceCommand(args, sessionPortOf(context), compactCapabilityOf(context));
+      return Promise.resolve();
+    },
   });
 
   pi.registerCommand("compact-idle", {

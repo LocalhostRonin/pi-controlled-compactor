@@ -1,9 +1,9 @@
 {
   "vitest": {
     "overall": {
-      "lines": { "uncovered": 20 },
-      "branches": { "uncovered": 43 },
-      "functions": { "uncovered": 4 }
+      "lines": { "uncovered": 19 },
+      "branches": { "uncovered": 38 },
+      "functions": { "uncovered": 3 }
     },
     "files": {
       "src/core/config-parse.ts": {
@@ -22,6 +22,11 @@
         "functions": { "uncovered": 0 }
       },
       "src/core/context-window.ts": {
+        "lines": { "uncovered": 0 },
+        "branches": { "uncovered": 0 },
+        "functions": { "uncovered": 0 }
+      },
+      "src/core/failure.ts": {
         "lines": { "uncovered": 0 },
         "branches": { "uncovered": 0 },
         "functions": { "uncovered": 0 }
@@ -47,11 +52,16 @@
         "functions": { "uncovered": 0 }
       },
       "src/core/summary.ts": {
-        "lines": { "uncovered": 4 },
-        "branches": { "uncovered": 9 },
+        "lines": { "uncovered": 3 },
+        "branches": { "uncovered": 5 },
         "functions": { "uncovered": 0 }
       },
       "src/index.ts": {
+        "lines": { "uncovered": 0 },
+        "branches": { "uncovered": 0 },
+        "functions": { "uncovered": 0 }
+      },
+      "src/pi/compact-failure.ts": {
         "lines": { "uncovered": 0 },
         "branches": { "uncovered": 0 },
         "functions": { "uncovered": 0 }
@@ -63,7 +73,7 @@
       },
       "src/pi/compactor.ts": {
         "lines": { "uncovered": 7 },
-        "branches": { "uncovered": 10 },
+        "branches": { "uncovered": 9 },
         "functions": { "uncovered": 0 }
       },
       "src/pi/diagnostic.ts": {
@@ -89,7 +99,7 @@
       "src/pi/summary-adapter.ts": {
         "lines": { "uncovered": 6 },
         "branches": { "uncovered": 23 },
-        "functions": { "uncovered": 1 }
+        "functions": { "uncovered": 0 }
       },
       "src/store/config-files.ts": {
         "lines": { "uncovered": 0 },
@@ -126,6 +136,11 @@
         "branches": { "uncovered": 0 },
         "functions": { "uncovered": 0 }
       },
+      "src/core/failure.ts": {
+        "lines": { "uncovered": 0 },
+        "branches": { "uncovered": 0 },
+        "functions": { "uncovered": 0 }
+      },
       "src/core/outcome.ts": {
         "lines": { "uncovered": 0 },
         "branches": { "uncovered": 0 },
@@ -152,6 +167,11 @@
         "functions": { "uncovered": 0 }
       },
       "src/index.ts": {
+        "lines": { "uncovered": 0 },
+        "branches": { "uncovered": 0 },
+        "functions": { "uncovered": 0 }
+      },
+      "src/pi/compact-failure.ts": {
         "lines": { "uncovered": 0 },
         "branches": { "uncovered": 0 },
         "functions": { "uncovered": 0 }

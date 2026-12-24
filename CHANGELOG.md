@@ -23,7 +23,7 @@ All notable changes to this project are documented here. The format follows
 - Failure notices say why. With `failurePolicy: "native"` the fallback is reported after Pi's summary is saved,
   in the line that names its writer.
 - Nothing is printed to stderr in JSON and print runs.
-- Published from a version tag through npm trusted publishing, with provenance, after every check in CI passes.
+- A version tag publishes to npm through trusted publishing, with provenance, after every CI check passes.
 
 ### Removed
 - The typed pipeline, the built-in `deterministic-facts` reducer and custom reducers. `pipeline` is no longer a

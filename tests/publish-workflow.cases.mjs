@@ -1,8 +1,8 @@
 /**
- * Intent: the captain's ask in PICC-26, part 1 (release-ready). A version tag publishes this package to npm with provenance and
- * no stored token, only after every check in ci.yml passed; the tag must name the version in package.json; nothing publishes on a
- * manual run; branch pushes run ci.yml and release tags do not. This file holds the two workflows to those words, offline, on the
- * committed files. It cannot show that GitHub runs them this way or that npm accepts the sign-in: release-011 shows that on a real tag.
+ * Release intent: a version tag publishes this package to npm with provenance, only after every check in ci.yml has passed. The tag
+ * must be v plus the version in package.json. A manual run publishes nothing, no npm token is stored, branch pushes run ci.yml and
+ * release tags do not. These tests read the committed workflow files offline and check their structure. They do not run GitHub's
+ * runner or npm's sign-in, so a tag pushed to GitHub is still what shows a release works.
  */
 
 import test from "node:test";
@@ -17,43 +17,68 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const readRepo = (path) => readFileSync(join(root, path), "utf8");
 const publishYml = readRepo(".github/workflows/publish.yml");
 const ciYml = readRepo(".github/workflows/ci.yml");
-const { version } = JSON.parse(readRepo("package.json"));
 
-const withoutComments = (text) => text.split("\n").filter((line) => !/^\s*#/.test(line)).join("\n");
+const unquote = (value) => value.replace(/^(["'])(.*)\1$/, "$2");
+const flowList = (value) => value.slice(1, -1).split(",").map((item) => unquote(item.trim())).filter((item) => item !== "");
 
-// The lines of a top-level key, from its line up to the next line that starts at column 0.
-function topLevel(text, key) {
-  const lines = text.split("\n");
-  const start = lines.findIndex((line) => line.startsWith(`${key}:`));
-  if (start < 0) return "";
-  let end = start + 1;
-  while (end < lines.length && (lines[end] === "" || /^\s/.test(lines[end]))) end++;
-  return lines.slice(start, end).join("\n").trimEnd();
-}
+// Reads the block and flow forms these workflows use: mappings, lists of mappings or scalars, `|` blocks and `[a, b]` lists.
+function parseYaml(text) {
+  const lines = text.split("\n").filter((line) => line.trim() !== "" && !/^\s*#/.test(line));
+  const indentOf = (line) => line.match(/^ */)[0].length;
+  const isItem = (line) => line.trimStart().startsWith("- ");
+  let at = 0;
 
-// Each job of a jobs block, by the two-space line that names it.
-function jobsOf(text) {
-  const jobs = new Map();
-  let name;
-  for (const line of topLevel(text, "jobs").split("\n").slice(1)) {
-    const named = /^ {2}([\w-]+):$/.exec(line);
-    if (named) {
-      name = named[1];
-      jobs.set(name, []);
-    } else if (name !== undefined && line !== "") jobs.get(name).push(line);
+  function parseNode(indent) {
+    return isItem(lines[at]) ? parseList(indent) : parseMap(indent);
   }
-  return new Map([...jobs].map(([job, lines]) => [job, lines.join("\n")]));
+
+  function parseList(indent) {
+    const items = [];
+    while (at < lines.length && indentOf(lines[at]) === indent && isItem(lines[at])) {
+      const rest = lines[at].trimStart().slice(2).trim();
+      if (/^[\w.-]+:( |$)/.test(rest)) {
+        lines[at] = " ".repeat(indent + 2) + rest;
+        items.push(parseMap(indent + 2));
+      } else {
+        items.push(unquote(rest));
+        at++;
+      }
+    }
+    return items;
+  }
+
+  function parseMap(indent) {
+    const map = {};
+    while (at < lines.length && indentOf(lines[at]) === indent && !isItem(lines[at])) {
+      const [, key, value] = /^\s*([^:]+):(?: (.*))?$/.exec(lines[at]);
+      at++;
+      if (value?.trim() === "|") {
+        const body = [];
+        while (at < lines.length && indentOf(lines[at]) > indent) body.push(lines[at++]);
+        const base = Math.min(...body.map(indentOf));
+        map[key.trim()] = body.map((line) => line.slice(base)).join("\n");
+      } else if (value !== undefined) {
+        map[key.trim()] = value.trim().startsWith("[") ? flowList(value.trim()) : unquote(value.trim());
+      } else if (at < lines.length && indentOf(lines[at]) > indent) {
+        map[key.trim()] = parseNode(indentOf(lines[at]));
+      } else {
+        map[key.trim()] = null;
+      }
+    }
+    return map;
+  }
+
+  return parseMap(0);
 }
 
-// The script of the step named "The tag is v...": the lines of its `run: |` block, indented past ten spaces.
-function guardScript(text) {
-  const lines = text.split("\n");
-  const named = lines.findIndex((line) => line.includes("- name: The tag is v"));
-  const run = lines.findIndex((line, index) => index > named && line.trim() === "run: |");
-  const body = [];
-  for (let index = run + 1; index < lines.length && /^ {10}/.test(lines[index]); index++) body.push(lines[index].slice(10));
-  return body.join("\n");
-}
+const allSteps = (doc) => Object.values(doc.jobs ?? {}).flatMap((job) => job.steps ?? []);
+const publishSteps = (doc) => doc.jobs.publish.steps;
+const guardOf = (doc) => publishSteps(doc).find((step) => step.env && "TAG" in step.env);
+const publishStepOf = (doc) => publishSteps(doc).find((step) => step.run === "npm publish --provenance");
+const installOf = (doc) => publishSteps(doc).find((step) => typeof step.run === "string" && step.run.startsWith("npm ci"));
+const checkoutOf = (doc) => publishSteps(doc).find((step) => step.uses?.startsWith("actions/checkout@"));
+const setupOf = (doc) => publishSteps(doc).find((step) => step.uses?.startsWith("actions/setup-node@"));
+const ciStepOf = (doc, run) => allSteps(doc).find((step) => step.run === run);
 
 // Runs the guard the way the runner does, in a directory whose package.json names the version, and reports whether it let the tag through.
 function guardAccepts(script, tag, packageVersion) {
@@ -66,94 +91,144 @@ function guardAccepts(script, tag, packageVersion) {
   }
 }
 
-// What publish.yml must be; each problem names the property it breaks.
-function publishProblems(text) {
-  const code = withoutComments(text);
+function publishProblems(doc) {
   const problems = [];
   const expect = (ok, problem) => {
     if (!ok) problems.push(problem);
   };
-  expect(topLevel(code, "on") === 'on:\n  push:\n    tags:\n      - "v*"', "on: it must run on a pushed tag v* and nothing else, so no manual or branch trigger");
-  expect(topLevel(code, "permissions") === "permissions:\n  contents: read", "permissions: the workflow-wide permissions must be contents: read only");
-  const jobs = jobsOf(code);
-  expect(JSON.stringify([...jobs.keys()]) === '["checks","publish"]', "jobs: there must be a checks job and a publish job, and nothing else");
-  expect(jobs.get("checks") === "    uses: ./.github/workflows/ci.yml", "checks: it must call ci.yml whole, so every check runs on the tag");
-  const publish = jobs.get("publish") ?? "";
-  expect(publish.includes("    needs: checks"), "publish: it must need checks, so a failed check skips it");
-  expect(!/^ {4}if:/m.test(publish) && !publish.includes("continue-on-error"), "publish: no if or continue-on-error may let it run past a failed check");
-  expect(publish.includes("      id-token: write") && publish.includes("      contents: read") && (publish.match(/: write/g) ?? []).length === 1,
-    "publish permissions: id-token: write for trusted publishing, contents: read, and no other write");
-  expect(!/secrets\.|NODE_AUTH_TOKEN|_authToken|NPM_TOKEN|--otp/.test(code), "no secret: publish.yml must hold no npm token or stored credential");
-  expect(!/workflow_dispatch/.test(code), "no manual trigger: publish.yml must not start from the Actions page");
-  const publishes = code.split("\n").filter((line) => /npm publish/.test(line)).map((line) => line.trim());
-  expect(JSON.stringify(publishes) === '["- run: npm publish --provenance"]', "publish command: npm publish --provenance must be the only publish, so nothing goes up without provenance");
-  const pins = [...code.matchAll(/uses: [\w.-]+\/[\w.-]+@(\S+)/g)].map((match) => match[1]);
-  expect(pins.length > 0 && pins.every((pin) => /^[0-9a-f]{40}$/.test(pin)), "pinned: every action must be pinned to a full commit sha");
-  const at = (needle) => code.indexOf(needle);
-  expect(at("- name: The tag is v") > 0 && at("- name: The tag is v") < at("npm ci") && at("npm ci") < at("npm publish --provenance"),
-    "tag guard: the tag check must run before npm ci and npm publish, so a wrong tag installs and uploads nothing");
-  expect(/\$TAG" != "v\$version"/.test(code), "tag guard: it must refuse any tag that is not v plus the package.json version");
+  expect(JSON.stringify(doc.on) === '{"push":{"tags":["v*"]}}', "trigger: publish.yml must run on a pushed tag v* and on nothing else");
+  expect(JSON.stringify(doc.permissions) === '{"contents":"read"}', "permissions: the workflow-wide permissions must be contents: read only");
+  expect(JSON.stringify(Object.keys(doc.jobs ?? {})) === '["checks","publish"]', "jobs: only checks and publish, so every check runs on the tag and nothing else");
+  expect(JSON.stringify(doc.jobs?.checks) === '{"uses":"./.github/workflows/ci.yml"}', "checks: it must call ci.yml and nothing else, so every check runs on the tag");
+  const publish = doc.jobs?.publish ?? {};
+  expect(publish.needs === "checks", "needs: publish must need checks, so a failed check skips it");
+  expect(publish.if === undefined && publish["continue-on-error"] === undefined, "unconditional: publish must carry no if or continue-on-error");
+  expect(JSON.stringify(Object.entries(publish.permissions ?? {}).sort()) === '[["contents","read"],["id-token","write"]]',
+    "publish permissions: id-token: write for trusted publishing and contents: read, nothing else");
+  const steps = publish.steps ?? [];
+  expect(steps.every((step) => step.if === undefined && step["continue-on-error"] === undefined), "unconditional: no release step may carry if or continue-on-error");
+  expect(steps.every((step) => Object.keys(step).every((key) => ["name", "uses", "with", "env", "run"].includes(key))), "step keys: a release step may name, use, configure, set env or run, nothing else");
+  expect(steps.flatMap((step) => Object.keys(step.env ?? {})).every((key) => key === "TAG") && !JSON.stringify(steps).includes("secrets."),
+    "no secret: the release holds no token, and TAG is the only environment variable it sets");
+  const uses = steps.flatMap((step) => (step.uses ? [step.uses] : []));
+  expect(uses.length >= 2 && uses.every((use) => /@[0-9a-f]{40}$/.test(use)), "pinned: every action is pinned to a full 40-digit commit sha");
+  expect(checkoutOf({ jobs: { publish } })?.with?.["persist-credentials"] === "false", "checkout: must not keep the GitHub credential (persist-credentials: false)");
+  const setup = setupOf({ jobs: { publish } });
+  expect(setup?.with?.["registry-url"] === "https://registry.npmjs.org" && setup.with.cache === undefined,
+    "setup-node: names the npm registry and restores no dependency cache");
+  const guardAt = steps.findIndex((step) => step.env && "TAG" in step.env);
+  const guard = steps[guardAt];
+  expect(guardAt >= 0 && guard.env.TAG === "${{ github.ref_name }}", "tag guard: one step must read the tag from github.ref_name");
+  const installAt = steps.findIndex((step) => typeof step.run === "string" && step.run.startsWith("npm ci"));
+  const publishAt = steps.findIndex((step) => step.run === "npm publish --provenance");
+  const publishes = steps.filter((step) => typeof step.run === "string" && /\bnpm publish\b/.test(step.run));
+  expect(publishes.length === 1 && publishAt >= 0, "publish command: npm publish --provenance must be the only publish, so nothing goes up without provenance");
+  expect(guardAt >= 0 && guardAt < installAt && installAt < publishAt, "tag guard: the tag check must run before npm ci and npm publish, so a wrong tag installs and uploads nothing");
   return problems;
 }
 
-// What ci.yml must be for the release to call it and for branches to run it, with no job or step that can be skipped or forgiven.
-function ciProblems(text) {
-  const code = withoutComments(text);
+function ciProblems(doc) {
   const problems = [];
   const expect = (ok, problem) => {
     if (!ok) problems.push(problem);
   };
-  const on = topLevel(code, "on");
-  expect(on.includes('  push:\n    branches: ["**"]\n    tags-ignore:\n      - "v*"'), "on: ci.yml must run on pushes to every branch, and its tags-ignore must list v*, which publish.yml owns");
-  expect(on.includes("  workflow_call:"), "on: ci.yml must be callable (workflow_call), or publish.yml cannot run it");
-  expect(on.includes("  pull_request:"), "on: ci.yml must still run on pull requests");
-  expect(JSON.stringify([...jobsOf(code).keys()]) === '["test","e2e"]', "jobs: ci.yml must hold test and e2e only; pi-compat and release-guard are dropped");
-  expect(!/continue-on-error/.test(code), "continue-on-error: ci.yml must not let a failed check count as passed");
-  expect(!/^ {4}if:/m.test(code), "if: a job in ci.yml must not be skipped, since a skipped job would not stop the release");
+  const on = doc.on ?? {};
+  expect(on.push?.branches?.includes("**"), "on: ci.yml must run on pushes to branches");
+  expect(on.push?.["tags-ignore"]?.includes("v*"), "tags-ignore: ci.yml must ignore release tags v*, which publish.yml owns");
+  expect("workflow_call" in on, "workflow_call: ci.yml must be callable, or publish.yml cannot run it");
+  expect("pull_request" in on, "pull_request: ci.yml must still run on pull requests");
+  expect(JSON.stringify(Object.keys(doc.jobs ?? {})) === '["test","e2e"]', "jobs: ci.yml runs test and e2e only, with no pi-compat or release-guard job");
+  const jobs = Object.values(doc.jobs ?? {});
+  expect(jobs.every((job) => job.if === undefined && job["continue-on-error"] === undefined), "unconditional: no job in ci.yml may be skipped or forgiven");
+  const steps = allSteps(doc);
+  expect(steps.every((step) => step["continue-on-error"] === undefined), "unconditional: no step in ci.yml may be forgiven");
+  expect(steps.every((step) => step.if === undefined || (step.uses?.startsWith("actions/upload-artifact@") && step.if === "failure()")),
+    "unconditional: a step may be conditional only to keep failure captures");
+  const testRuns = new Set((doc.jobs?.test?.steps ?? []).map((step) => step.run));
+  for (const run of ["npm run lint", "npm run typecheck", "npm test", "npm run test:cases", "npm run test:contract", "npm run build", "npm run test:package"]) {
+    expect(testRuns.has(run), `checks: the test job must run "${run}" on every change`);
+  }
+  const terminal = (doc.jobs?.e2e?.steps ?? []).find((step) => step.run === "npm run test:e2e");
+  expect(terminal?.env?.PSC_E2E_ENTRY === "dist", "terminal suite: the e2e job must run the terminal suite on the compiled package");
   return problems;
 }
+
+const withChange = (text, change) => {
+  const doc = parseYaml(text);
+  change(doc);
+  return doc;
+};
 
 const expectProblem = (problems, keyword, name) => {
   assert.ok(problems.some((problem) => problem.includes(keyword)), `${name}: expected a problem naming "${keyword}", got ${JSON.stringify(problems)}`);
 };
 
-const replaceOnce = (text, from, to) => {
-  assert.equal(text.split(from).length, 2, `${JSON.stringify(from)} must occur exactly once`);
-  return text.replace(from, () => to);
-};
-
-test("publish.yml meets the captain's ask: a v* tag, after every check, with provenance, no stored token and no manual trigger", () => {
-  assert.deepEqual(publishProblems(publishYml), []);
+test("publish.yml publishes a v* tag to npm with provenance, after every check, with no stored token and no manual trigger", () => {
+  assert.deepEqual(publishProblems(parseYaml(publishYml)), []);
 });
 
-test("each property of publish.yml fails on a workflow that breaks it", () => {
+test("each property of publish.yml fails when broken", () => {
   const mutants = [
-    ["manual trigger", replaceOnce(publishYml, "      - \"v*\"\n", "      - \"v*\"\n  workflow_dispatch:\n"), "no manual trigger"],
-    ["branch push trigger", replaceOnce(publishYml, "    tags:\n", "    branches: [main]\n    tags:\n"), "on:"],
-    ["publish that does not wait for checks", replaceOnce(publishYml, "    needs: checks\n", ""), "must need checks"],
-    ["publish that can run anyway", replaceOnce(publishYml, "    needs: checks\n", "    needs: checks\n    if: always()\n"), "no if or continue-on-error"],
-    ["stored npm token", replaceOnce(publishYml, "          package-manager-cache: false\n", "          package-manager-cache: false\n          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}\n"), "no secret"],
-    ["publish without provenance", replaceOnce(publishYml, "npm publish --provenance", "npm publish"), "publish command"],
-    ["unpinned action", replaceOnce(publishYml, "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "actions/checkout@v4"), "pinned"],
-    ["write permission beyond id-token", replaceOnce(publishYml, "      contents: read\n    steps:", "      contents: read\n      packages: write\n    steps:"), "publish permissions"],
-    ["no tag guard", publishYml.replace(/ {6}- name: The tag is v[\s\S]*?(?= {6}- run: npm ci)/, ""), "tag guard"],
-    ["checks that do not call ci.yml", replaceOnce(publishYml, "    uses: ./.github/workflows/ci.yml", "    runs-on: ubuntu-24.04"), "checks"],
+    ["manual trigger", (doc) => { doc.on.workflow_dispatch = null; }, "trigger"],
+    ["branch push trigger", (doc) => { doc.on.push.branches = ["main"]; }, "trigger"],
+    ["publish with no needs", (doc) => { delete doc.jobs.publish.needs; }, "needs"],
+    ["publish that runs past a failed check", (doc) => { doc.jobs.publish.if = "always()"; }, "unconditional"],
+    ["checks that do not call ci.yml", (doc) => { doc.jobs.checks = { "runs-on": "ubuntu-24.04" }; }, "checks:"],
+    ["a stored npm token", (doc) => { publishStepOf(doc).env = { NODE_AUTH_TOKEN: "${{ secrets.NPM_TOKEN }}" }; }, "no secret"],
+    ["publish without provenance", (doc) => { publishStepOf(doc).run = "npm publish"; }, "publish command"],
+    ["a release install that can fail silently", (doc) => { installOf(doc)["continue-on-error"] = "true"; }, "unconditional"],
+    ["an unpinned checkout", (doc) => { checkoutOf(doc).uses = "actions/checkout@v4"; }, "pinned"],
+    ["a dependency cache in the release", (doc) => { setupOf(doc).with.cache = "npm"; }, "restores no dependency cache"],
+    ["write permission beyond id-token", (doc) => { doc.jobs.publish.permissions.packages = "write"; }, "publish permissions"],
+    ["the guard bound to a fixed tag", (doc) => { guardOf(doc).env.TAG = "v0.1.1"; }, "github.ref_name"],
+    ["the guard skipped", (doc) => { guardOf(doc).if = "false"; }, "unconditional"],
+    ["no tag guard", (doc) => { doc.jobs.publish.steps = publishSteps(doc).filter((step) => step !== guardOf(doc)); }, "tag guard"],
+    ["the guard after the install", (doc) => {
+      const steps = publishSteps(doc);
+      steps.push(steps.splice(steps.indexOf(guardOf(doc)), 1)[0]);
+    }, "tag guard"],
   ];
-  for (const [name, mutant, keyword] of mutants) expectProblem(publishProblems(mutant), keyword, name);
-});
-
-test("the tag guard lets through v plus the package.json version and nothing else", () => {
-  const script = guardScript(publishYml);
-  assert.equal(guardAccepts(script, `v${version}`, version), true);
-  for (const tag of [version, `v${version}.1`, `v${version}-rc.1`, ""]) {
-    assert.equal(guardAccepts(script, tag, version), false, `tag "${tag}"`);
+  for (const [name, change, keyword] of mutants) {
+    expectProblem(publishProblems(withChange(publishYml, change)), keyword, name);
   }
 });
 
-test("ci.yml runs on branch pushes, ignores release tags, is callable, and has no skipped or forgiven check", () => {
-  assert.deepEqual(ciProblems(ciYml), []);
-  expectProblem(ciProblems(replaceOnce(ciYml, '      - "v*"\n', '      - "v0*"\n')), "tags-ignore", "ci tag filter");
-  expectProblem(ciProblems(replaceOnce(ciYml, "  workflow_call:\n", "")), "workflow_call", "ci not callable");
-  expectProblem(ciProblems(replaceOnce(ciYml, "    runs-on: ${{ matrix.os }}\n", "    continue-on-error: true\n    runs-on: ${{ matrix.os }}\n")), "continue-on-error", "ci forgiven job");
-  expectProblem(ciProblems(ciYml.replace("  e2e:\n", "  pi-compat:\n    runs-on: ubuntu-24.04\n\n  e2e:\n")), "pi-compat", "ci with a dropped job back");
+test("the tag guard accepts v plus the package.json version of each release and refuses any other tag", () => {
+  const script = guardOf(parseYaml(publishYml)).run;
+  const cases = [
+    ["0.1.1", "v0.1.1", true],
+    ["0.1.1", "v0.1.2", false],
+    ["0.1.1", "0.1.1", false],
+    ["0.1.1", "v0.1.1.1", false],
+    ["0.1.1", "v0.1.1-rc.1", false],
+    ["0.1.1", "", false],
+    ["0.1.2", "v0.1.2", true],
+    ["0.1.2", "v0.1.1", false],
+    ["1.10.3", "v1.10.3", true],
+    ["1.10.3", "v1.10.30", false],
+    ["1.10.3", "1.10.3", false],
+  ];
+  for (const [packageVersion, tag, accepted] of cases) {
+    assert.equal(guardAccepts(script, tag, packageVersion), accepted, `tag "${tag}" for package version ${packageVersion}`);
+  }
+});
+
+test("ci.yml runs on branch pushes, ignores release tags, is callable, and runs every check unconditionally", () => {
+  assert.deepEqual(ciProblems(parseYaml(ciYml)), []);
+});
+
+test("each property of ci.yml fails when broken", () => {
+  const mutants = [
+    ["a release tag that ci.yml runs", (doc) => { doc.on.push["tags-ignore"] = ["v0*"]; }, "tags-ignore"],
+    ["ci.yml that cannot be called", (doc) => { delete doc.on.workflow_call; }, "workflow_call"],
+    ["a forgiven job", (doc) => { doc.jobs.test["continue-on-error"] = "true"; }, "unconditional"],
+    ["a skipped job", (doc) => { doc.jobs.e2e.if = "false"; }, "unconditional"],
+    ["a skipped terminal suite", (doc) => { ciStepOf(doc, "npm run test:e2e").if = "false"; }, "unconditional"],
+    ["a forgiven lint step", (doc) => { ciStepOf(doc, "npm run lint")["continue-on-error"] = "true"; }, "unconditional"],
+    ["a conditional test step", (doc) => { ciStepOf(doc, "npm test").if = "github.ref_type != 'tag'"; }, "unconditional"],
+    ["the pi-compat job back", (doc) => { doc.jobs["pi-compat"] = { "runs-on": "ubuntu-24.04" }; }, "jobs:"],
+  ];
+  for (const [name, change, keyword] of mutants) {
+    expectProblem(ciProblems(withChange(ciYml, change)), keyword, name);
+  }
 });

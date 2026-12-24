@@ -1,5 +1,8 @@
 # pi-controlled-compactor
 
+[![npm version](https://img.shields.io/npm/v/pi-controlled-compactor)](https://www.npmjs.com/package/pi-controlled-compactor)
+[![CI](https://github.com/LocalhostRonin/pi-controlled-compactor/actions/workflows/ci.yml/badge.svg)](https://github.com/LocalhostRonin/pi-controlled-compactor/actions/workflows/ci.yml)
+
 Choose the model and the prompt [Pi](https://pi.dev) uses when it compacts a session, and optionally
 compact an idle session once its prompt cache has gone cold. With no configuration Pi compacts exactly as it
 always does, and the extension only says who wrote the summary. See [Install](#install).
@@ -53,7 +56,7 @@ compaction entry.
 
 ## Install
 
-From npm:
+From npm, once version 0.1.1 or a later version is on the registry. Until then, use the GitHub route below:
 
 ```bash
 pi install npm:pi-controlled-compactor
@@ -262,7 +265,8 @@ receive it as a notification. JSON and print runs show nothing.
 
 ![The terminal UI after a compaction, with the line that names the model that wrote the summary](docs/compact-writer.png)
 
-The picture is the terminal UI after `/compact` in an offline test run with fake models, cropped to the compaction.
+The picture is the terminal UI after `/compact` in an offline test run with fake models. It keeps the real spacing between the
+result, the writer line and the input box; only the local folder path in the footer is blanked.
 
 A summary written through this extension also carries two things Pi's own summaries do not:
 
@@ -392,8 +396,9 @@ modes never show the running status. The writer line and the failure line are de
   providers. A tmux suite drives the real Pi TUI with offline providers through native, model-only, failing,
   broken-config, automatic-threshold, idle-compaction (`/compact-idle on`, then an idle compaction after one
   minute), edited-model-name and restart scenarios. The offline suites run against Pi 1.11.0.
-- **Tested with real models:** none recorded for this fork yet. The upstream project tried a few real providers. Overflow-triggered
-  compaction has not been reproduced with a real provider. Idle compaction has not yet been run against a real provider's cache expiry;
+- **Tested with real models:** the maintainer's own Claude and GPT chats were compacted with a local Qwen model writing the summaries,
+  on an earlier build with the same plugin source. The Pi version of that run was not recorded, and no real-model run on Linux is
+  recorded yet. The upstream project tried a few real providers. Overflow-triggered compaction has not been reproduced with a real provider. Idle compaction has not yet been run against a real provider's cache expiry;
   `afterIdleMinutes` is your statement of the cache retention.
 - **Not included:** a reconciliation pass that resolves contradictions between the two parts of a split-turn summary.
   The labels only mark which part is which.

@@ -235,7 +235,7 @@ test("both prompts ask the summarizer to keep what a later turn needs, without r
   for (const text of [history, `${own.request.systemPrompt}\n${own.request.messages[0].content[0].text}`]) {
     for (const wanted of [...MUST_KEEP, /focus on risks/]) assert.match(text, wanted);
   }
-  // Pi 0.87.1, the oldest release CI runs, gives the turn prefix request none of /compact's text.
+  // Pi 0.87.1 gives the turn prefix request none of /compact's text.
   for (const wanted of [...MUST_KEEP, /focus on risks/]) assert.equal(wanted.test(turnPrefix), VERSION !== "0.87.1", String(wanted));
 });
 

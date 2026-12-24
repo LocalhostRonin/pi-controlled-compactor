@@ -30,7 +30,6 @@ jobs:
         with:
           node-version: '24'
           registry-url: https://registry.npmjs.org
-          package-manager-cache: false
       # Trusted publishing needs npm 11.5.1 or later; the npm bundled with Node can be older.
       - name: Upgrade npm
         run: npm install -g npm@11

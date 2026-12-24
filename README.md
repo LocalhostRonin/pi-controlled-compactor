@@ -4,6 +4,9 @@ Choose the model and the prompt [Pi](https://pi.dev) uses when it compacts a ses
 compact an idle session once its prompt cache has gone cold. With no configuration Pi compacts exactly as it
 always does, and the extension only says who wrote the summary. See [Install](#install).
 
+This is a fork of [Maolon/pi-simple-compact](https://github.com/Maolon/pi-simple-compact), MIT licensed. Its releases are
+listed in [CHANGELOG](CHANGELOG.md) under its own name, and its credit is in [Credit and repository](#credit-and-repository).
+
 ## Why
 
 Compaction summarizes old history so a long session fits the context window again. Pi runs it with your
@@ -13,7 +16,7 @@ current chat model and its built-in prompt. That is a good default, but sometime
   with a bigger context window for the summary.
 - **Your own prompt.** Keep the details your work depends on, in the shape you want.
 - **Cold-cache compaction.** Provider prompt caches expire while you are away. The next message then resends the
-  whole context at the uncached price, which for a long session on a frontier model can cost dollars per turn.
+  whole context at the uncached price, which for a long session on a frontier model can cost a lot per turn.
   [Idle compaction](#idle-compaction) compacts the session while it sits idle after the cache has gone cold, so you
   come back to a short summary instead. Turn it on with `/compact-idle on`.
 
@@ -46,21 +49,34 @@ compaction entry.
 
 - Pi (`@earendil-works/pi-coding-agent`). Tested with 1.11.0; other versions are untested.
 - Node.js 22.19 or newer, as Pi 1.11.0 requires.
+- macOS or Linux. Windows is not tested.
 
 ## Install
 
-This version is not published to a package registry. Install it from a local copy of the repository:
+From npm:
 
 ```bash
-cd /absolute/path/to/pi-controlled-compactor
+pi install npm:pi-controlled-compactor
+```
+
+Then restart Pi. Use `pi install -l npm:pi-controlled-compactor` to install into the current project
+(`.pi/settings.json`) instead of your personal settings.
+
+Or build from the GitHub repository:
+
+```bash
+git clone https://github.com/LocalhostRonin/pi-controlled-compactor.git
+cd pi-controlled-compactor
 npm ci
 npm run build
 pi install /absolute/path/to/pi-controlled-compactor
 ```
 
-Pi loads the built `dist/index.js` from that folder, so run `npm ci && npm run build` again after updating the
-copy, then restart Pi. Use `pi install -l` to install into the current project (`.pi/settings.json`) instead of
-your personal settings, or try it for one run with `pi -e /absolute/path/to/pi-controlled-compactor`.
+Do not use `pi install git:...` with this repository. Pi reports success but loads nothing, because the built
+`dist/` folder is not in the repository. Use the npm line, or the clone and build steps above.
+
+After updating a clone, run `npm ci && npm run build` again, then restart Pi. To try it for one run without
+installing, use `pi -e /absolute/path/to/pi-controlled-compactor`.
 
 Until you add a profile, the only change is the notice described under
 [After a compaction](#after-a-compaction).
@@ -244,6 +260,10 @@ Compaction summary written by openai-codex/gpt-6-astra, the chat model (Pi's own
 In the terminal UI the line sits above the input box until your next message or the next compaction; RPC hosts
 receive it as a notification. JSON and print runs show nothing.
 
+![The terminal UI after a compaction, with the line that names the model that wrote the summary](docs/compact-writer.png)
+
+The picture is the terminal UI after `/compact` in an offline test run with fake models, cropped to the compaction.
+
 A summary written through this extension also carries two things Pi's own summaries do not:
 
 - **A request to keep what later turns need**: goals, constraints and permissions, verified facts and how they
@@ -262,11 +282,9 @@ Off unless configured. Provider prompt caches expire after a period without requ
 resends the whole context at the uncached price. With `idle`, the extension compacts the session while it
 sits idle after the cache has gone cold, so your next message resends a short summary instead.
 
-For example, a `gpt-6-astra` session at 600k tokens costs about $12 to resend uncached (input above 272k tokens is
-$20/M, against $2/M from cache). Compacting it with `gemini-3.8-flash` costs about $0.20, and the next turn starts
-from a summary of a few tens of thousands of tokens. Compacting while the cache is still warm would save nothing on
-the summary itself, because Pi's summary requests do not use the prompt cache. The extension therefore waits for the
-cache to go cold.
+Resending a long context at the uncached price costs more on every turn than resending a short summary, and a summary
+written by a cheaper model costs less again. The extension waits for the cache to go cold before it compacts, and
+your next turn starts from the summary.
 
 The quickest way to turn it on for all chats is a command:
 
@@ -367,16 +385,16 @@ modes never show the running status. The writer line and the failure line are de
 
 ## Status
 
-0.3.0 is an early release. Built and tested as described below. Untested with real providers: overflow-triggered compaction, and idle compaction against a provider's cache expiry. Not included: the reconciliation pass named below. Under review and not in 0.3.0: if a separate summarizer fails during /compact, you can choose to compact once with the chat model.
+0.1.1 is an early release of this fork. Built and tested as described below. Untested with real providers: overflow-triggered compaction, and idle compaction against a provider's cache expiry. Not included: the reconciliation pass named below. Not in 0.1.1, under review: if a separate summarizer fails during /compact, you can choose to compact once with the chat model.
 
 - **Tested automatically:** every strategy, profile precedence, project trust gating, session profiles across
   restarts, failures, cancellation and status cleanup. The tests use a real Pi `AgentSession` and fake
   providers. A tmux suite drives the real Pi TUI with offline providers through native, model-only, failing,
   broken-config, automatic-threshold, idle-compaction (`/compact-idle on`, then an idle compaction after one
   minute), edited-model-name and restart scenarios. The offline suites run against Pi 1.11.0.
-- **Tested by hand:** a few real providers, including a cross-provider summarizer. Other
-  providers have not been tried. Overflow-triggered compaction has not been reproduced with a real provider. Idle compaction has not yet been run
-  against a real provider's cache expiry; `afterIdleMinutes` is your statement of the cache retention.
+- **Tested with real models:** none recorded for this fork yet. The upstream project tried a few real providers. Overflow-triggered
+  compaction has not been reproduced with a real provider. Idle compaction has not yet been run against a real provider's cache expiry;
+  `afterIdleMinutes` is your statement of the cache retention.
 - **Not included:** a reconciliation pass that resolves contradictions between the two parts of a split-turn summary.
   The labels only mark which part is which.
 

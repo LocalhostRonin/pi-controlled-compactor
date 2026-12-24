@@ -1,0 +1,50 @@
+name: publish
+
+# A release is a pushed tag v<version>. It publishes that version to npm through trusted publishing (OIDC), with provenance and no
+# stored token. The publish job needs the checks job, which is ci.yml run whole on the tag, so nothing is published unless every
+# check passed. There is no manual trigger: only a tag names a release.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      # Trusted publishing needs npm 11.5.1 or later; the npm bundled with Node can be older.
+      - name: Upgrade npm
+        run: npm install -g npm@11
+      - name: npm version
+        run: npm --version
+      - name: The tag is v plus the version in package.json
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::tag $TAG is not v$version, the version in package.json"
+            exit 1
+          fi
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      # prepublishOnly in package.json runs lint, check, build and the package smoke before the upload.
+      - run: npm publish --provenance

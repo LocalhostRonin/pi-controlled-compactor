@@ -6,7 +6,7 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.3.0] - 2026-12-24
+## [0.1.1] - 2026-12-24
 
 ### Added
 - One line after every saved compaction, in the terminal UI and RPC hosts, naming the model that wrote the summary,
@@ -23,6 +23,7 @@ All notable changes to this project are documented here. The format follows
 - Failure notices say why. With `failurePolicy: "native"` the fallback is reported after Pi's summary is saved,
   in the line that names its writer.
 - Nothing is printed to stderr in JSON and print runs.
+- Published from a version tag through npm trusted publishing, with provenance, after every check in CI passes.
 
 ### Removed
 - The typed pipeline, the built-in `deterministic-facts` reducer and custom reducers. `pipeline` is no longer a
@@ -32,16 +33,19 @@ All notable changes to this project are documented here. The format follows
   `registerControlledCompactor`, and the types `HistoryItem`, `HistoryKind`, `NonLlmReducer`, `PipelineOptions`,
   `PipelineRoute`, `ReducerInput`, `SummarySharedContext` and `ToolInteraction`.
 
-Releases below this line are Maolon/pi-simple-compact history, published under that package name before this fork. Their config filenames are the upstream ones.
+## Maolon/pi-simple-compact
 
-## [0.2.1] - 2026-10-09
+Releases below this heading are Maolon/pi-simple-compact history, published under that package name before this fork.
+Their config filenames are the upstream ones. Their numbers are upstream's own: upstream 0.1.1 is not this fork's 0.1.1.
+
+### 0.2.1 - 2026-10-09
 
 ### Changed
 - README: idle (cold-cache) compaction is introduced in the opening, Why and How it works sections, with the
   cost case and `/compact-idle on`; examples use current models (`openai-codex/gpt-6-astra`, `google/gemini-3.8-flash`).
   No code changes.
 
-## [0.2.0] - 2026-10-09
+### 0.2.0 - 2026-10-09
 
 ### Added
 - `idleCompact` profile setting: compact an idle session once the chat provider's prompt cache has gone cold, so
@@ -50,12 +54,12 @@ Releases below this line are Maolon/pi-simple-compact history, published under t
 - `/compact-idle [on [minutes]|off|status]` turns idle compaction on or off for all chats and shows what applies to
   the current session.
 
-## [0.1.1] - 2026-10-07
+### 0.1.1 - 2026-10-07
 
 ### Changed
 - Released from CI through npm trusted publishing (OIDC), with provenance. No functional changes from 0.1.0.
 
-## [0.1.0] - 2026-10-07
+### 0.1.0 - 2026-10-07
 
 First public release.
 

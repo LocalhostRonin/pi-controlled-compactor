@@ -198,7 +198,7 @@ const scenarios = {
     assert(compaction.summary.endsWith("Summary written by e2e-summary/summary.\n</context-recovery>"), "the summary ends with the writer's name");
     assert(compaction.summary.includes("> first synthetic prompt alpha"), "the compacted user message is quoted");
     await pi.prompt("third synthetic prompt gamma");
-    assert(!pi.shows("Compaction summary written by"), "the writer line goes with the next message");
+    await pi.waitFor(() => !pi.shows("Compaction summary written by"), "the writer line to go with the next message");
     const last = pi.messages("assistant").at(-1).message;
     assert(last.provider === "e2e-chat" && last.model === "chat", `chat continues on e2e-chat/chat (got ${last.provider}/${last.model})`);
   },

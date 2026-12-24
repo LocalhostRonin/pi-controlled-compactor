@@ -1,6 +1,6 @@
 {
   "name": "pi-controlled-compactor",
-  "version": "0.3.0",
+  "version": "0.1.1",
   "description": "Tinker with how Pi compacts: pick the summarizer model and prompt, compact idle sessions, and let the chat model brief a cheaper summarizer.",
   "keywords": [
     "pi-package",
@@ -14,6 +14,14 @@
   ],
   "license": "MIT",
   "author": "LocalhostRonin",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LocalhostRonin/pi-controlled-compactor.git"
+  },
+  "homepage": "https://github.com/LocalhostRonin/pi-controlled-compactor#readme",
+  "bugs": {
+    "url": "https://github.com/LocalhostRonin/pi-controlled-compactor/issues"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -83,6 +91,5 @@
     "typescript": "5.9.3",
     "typescript-eslint": "8.74.0",
     "vitest": "4.1.9"
-  },
-  "private": true
+  }
 }

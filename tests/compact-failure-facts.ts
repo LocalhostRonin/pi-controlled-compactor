@@ -19,6 +19,7 @@ import {
 import { registerControlledCompactor } from "../src/index.ts";
 import type { CompactSummaryAdapter } from "../src/pi/summary-adapter.ts";
 import { failureWords, reasonFromPiError, reasonFromReply } from "../src/core/failure.ts";
+import { COMPACT_STATUS_KEY } from "../src/core/status-labels.ts";
 
 const CHAT = `${OFFLINE_PROVIDER_ID}/${OFFLINE_MODEL_ID}`;
 const SUMMARIZER = `${OFFLINE_SUMMARIZER_PROVIDER_ID}/${OFFLINE_SUMMARIZER_MODEL_ID}`;
@@ -60,6 +61,7 @@ async function start(options: Options = {}) {
   const boxes: Array<[string, string[]]> = [];
   const notices: string[] = [];
   let note: string[] | undefined;
+  let writerLine: string[] | undefined;
   const ui = {
     select: async (title: string, choices: string[]) => {
       boxes.push([title, choices]);
@@ -72,6 +74,7 @@ async function start(options: Options = {}) {
     setWidget: (key: string, lines: string[] | undefined) => {
       if (options.widgetThrows) throw new Error("this host draws no widget");
       if (key === "Compaction") note = lines;
+      if (key === COMPACT_STATUS_KEY) writerLine = lines;
     },
     setWorkingMessage: () => undefined,
     onTerminalInput: () => () => undefined,
@@ -92,6 +95,7 @@ async function start(options: Options = {}) {
     boxes,
     notices,
     note: () => note,
+    writerLine: () => writerLine,
     compactions: (count: number) => until(`compaction ${count} to end`, () => ended >= count),
     settingsUnchanged: async () => assert.equal(await readFile(settingsFile, "utf8"), settings),
   };
@@ -1187,33 +1191,38 @@ export function defineCompactFailureFacts(test: (name: string, run: () => Promis
     }
   });
 
-  test("a /compact-once waiting for the reply is dropped when the chat is compacted first", async () => {
-    const run = await start({ chatContextWindow: 1_000 });
-    try {
-      const { harness } = run;
-      fill(harness, "first topic ".repeat(20));
-      let release = () => {};
-      const held = new Promise<void>((resolve) => { release = resolve; });
-      harness.provider.setResponses([async () => { await held; return fauxAssistantMessage("reply ".repeat(600)); }]);
-      harness.summarizerProvider.setResponses([summary("BY_LISTED"), summary("BY_LISTED_SPLIT")]);
-      let ends = 0;
-      harness.session.subscribe((event) => {
-        if (event.type === "compaction_end") ends++;
-      });
+  test("a /compact-once waiting for the reply is dropped when the chat is compacted first, and the person is told", async () => {
+    const written = `Compaction summary written by ${SUMMARIZER}. This chat was compacted first, so the waiting one-time compaction was dropped.`;
+    for (const mode of ["rpc", "tui"] as const) {
+      const run = await start({ chatContextWindow: 1_000, mode });
+      try {
+        const { harness } = run;
+        fill(harness, "first topic ".repeat(20));
+        let release = () => {};
+        const held = new Promise<void>((resolve) => { release = resolve; });
+        harness.provider.setResponses([async () => { await held; return fauxAssistantMessage("reply ".repeat(600)); }]);
+        harness.summarizerProvider.setResponses([summary("BY_LISTED"), summary("BY_LISTED_SPLIT")]);
+        let ends = 0;
+        harness.session.subscribe((event) => {
+          if (event.type === "compaction_end") ends++;
+        });
 
-      const reply = harness.session.prompt("go on");
-      await until("the reply to start", () => harness.provider.state.callCount === 1);
-      await harness.session.prompt("/compact-once");
-      release();
-      await reply;
-      await run.compactions(1);
-      for (let step = 0; step < 20; step++) await turn();
+        const reply = harness.session.prompt("go on");
+        await until("the reply to start", () => harness.provider.state.callCount === 1);
+        await harness.session.prompt("/compact-once");
+        release();
+        await reply;
+        await run.compactions(1);
+        for (let step = 0; step < 20; step++) await turn();
 
-      assert.equal(ends, 1);
-      assert.equal(writer(harness), SUMMARIZER);
-      assert.equal(run.notices.filter((notice) => notice === "This chat was compacted first, so the waiting one-time compaction was dropped.").length, 1);
-    } finally {
-      await run.harness.close();
+        assert.equal(ends, 1);
+        assert.equal(writer(harness), SUMMARIZER);
+        // Terminal pi redraws the chat after a compaction, which erases a notice: only the writer line stays.
+        if (mode === "tui") assert.deepEqual(run.writerLine(), [written]);
+        else assert.equal(run.notices.at(-1), written);
+      } finally {
+        await run.harness.close();
+      }
     }
   });
 

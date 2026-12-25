@@ -391,8 +391,8 @@ configured replacement `prompt` is still used. If the plugin's size check finds 
 Pi's own summary by the chat model is tried instead. If that fails too, Pi prints its own error, which can include
 the provider's reply. Text typed after the command is passed on like text after `/compact`. Typed during a
 reply, it waits for the reply to end; if the chat's model changes before then, nothing is compacted. If Pi compacts
-the chat first, the waiting run is dropped and a notice says so. While Pi is already compacting, it asks you to type it
-again when that finishes. Escape stops the compaction.
+the chat first, the waiting run is dropped, and the line naming the summary's writer says so. While Pi is already
+compacting, it asks you to type it again when that finishes. Escape stops the compaction.
 
 ### Automatic and idle compaction
 

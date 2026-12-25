@@ -132,17 +132,18 @@ export function createCompactFailures(status: CompactStatusTracker) {
     compactionEnded(): void {
       compacting = false;
     },
-    succeeded(port: FailurePort): void {
+    succeeded(port: FailurePort): boolean {
       compacting = false;
       successes++;
       standing = undefined;
       alerted = false;
-      if (waiting?.once) notifyPerson(port, "This chat was compacted first, so the waiting one-time compaction was dropped.", "info");
+      const droppedOneTime = waiting?.once === true;
       waiting = undefined;
       armed = undefined;
       const hostMayKeepItAcrossReload = port.mode() === "rpc";
       if (noteShown || hostMayKeepItAcrossReload) setNote(port, undefined);
       status.clearFailure(port);
+      return droppedOneTime;
     },
     replyStarted(): void {
       replying = true;

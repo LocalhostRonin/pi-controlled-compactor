@@ -472,14 +472,15 @@ export function createCompactor({ agentDir, adapter, idle }: CompactorOptions): 
     afterCompact(event, session) {
       idle.cancel();
       status.handleCompact(session);
-      failures.succeeded(session);
+      const droppedOneTime = failures.succeeded(session);
       canceled = undefined;
-      const notice = writerNotice({
+      const written = writerNotice({
         fromExtension: event.fromExtension,
         details: event.compactionEntry.details,
         chatModel: piRun?.writer ?? nameOf(session.model()),
         because: piRun?.because,
       });
+      const notice = droppedOneTime ? `${written} This chat was compacted first, so the waiting one-time compaction was dropped.` : written;
       const level = piRun?.because === undefined ? "info" : "warning";
       piRun = undefined;
       if (session.mode() === "tui") status.showWriter(session, notice);

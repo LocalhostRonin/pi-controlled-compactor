@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-25
+
 ### Added
 - A choice box after a typed `/compact` fails, also when Pi's own summary fails: try the listed model again, compact
   once with the chat's own model, or not now. When the chat's own model failed, it says to switch models instead

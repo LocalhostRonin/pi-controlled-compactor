@@ -60,7 +60,7 @@ compaction entry.
 
 ## Install
 
-From npm, once version 0.1.1 or a later version is on the registry. Until then, use the GitHub route below:
+From npm:
 
 ```bash
 pi install npm:pi-controlled-compactor
@@ -441,7 +441,7 @@ modes never show the running status. The writer line and the failure note are de
 
 ## Status
 
-0.1.1 is an early release of this fork. Built and tested as described below. Untested with real providers: overflow-triggered compaction, and idle compaction against a provider's cache expiry. Not included: the reconciliation pass named below. Added after 0.1.1 and not yet released: if a separate summarizer fails during /compact, you can choose to compact once with the chat model.
+0.1.2 is an early release of this fork. Built and tested as described below. Untested with real providers: overflow-triggered compaction, and idle compaction against a provider's cache expiry. Not included: the reconciliation pass named below. New in 0.1.2: if a separate summarizer fails during /compact, you can choose to compact once with the chat model.
 
 - **Tested automatically:** every strategy, profile precedence, project trust gating, session profiles across
   restarts, failures, cancellation and status cleanup. The tests use a real Pi `AgentSession` and fake

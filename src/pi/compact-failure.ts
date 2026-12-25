@@ -137,6 +137,7 @@ export function createCompactFailures(status: CompactStatusTracker) {
       successes++;
       standing = undefined;
       alerted = false;
+      if (waiting?.once) notifyPerson(port, "This chat was compacted first, so the waiting one-time compaction was dropped.", "info");
       waiting = undefined;
       armed = undefined;
       const hostMayKeepItAcrossReload = port.mode() === "rpc";

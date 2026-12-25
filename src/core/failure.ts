@@ -4,6 +4,7 @@ export type FailureReason =
   | "missing"
   | "sign-in"
   | "limit"
+  | "credit"
   | "cut"
   | "large"
   | "too-long"
@@ -26,9 +27,10 @@ export interface Failure {
 const REPLY_ERRORS: ReadonlyArray<readonly [RegExp, FailureReason]> = [
   [/\b429\b|rate[ _-]?limit|usage[ _-]?limit|quota/i, "limit"],
   [/api[ _-]?key|authentication|unauthorized|\/login|\b40[13]\b/i, "sign-in"],
-  [/context[ _-]?(length|window)|maximum context|(prompt|request|input) (is )?too (long|large)/i, "large"],
+  [/context[ _-]?(length|window)|maximum context|exceeds the available context size|(prompt|request|input) (is )?too (long|large)/i, "large"],
+  [/\b402\b|credit balance is too low/i, "credit"],
   [/token cap/i, "cut"],
-  [/connection error|connection refused|ECONNREFUSED|ECONNRESET|ENOTFOUND|EHOSTUNREACH|ETIMEDOUT|fetch failed|timed? ?out|socket hang up|network|\b50[234]\b/i, "unreachable"],
+  [/connection error|connection refused|ECONNREFUSED|ECONNRESET|ENOTFOUND|EHOSTUNREACH|ETIMEDOUT|fetch failed|timed? ?out|socket hang up|other side closed|premature close|(?:^|: )terminated\.?$|network|\b50[234]\b/i, "unreachable"],
 ];
 
 const STORAGE_FAULT = /\b(ENOSPC|EDQUOT|EROFS|EACCES|EPERM|EIO)\b/;
@@ -56,6 +58,8 @@ function headline(reason: FailureReason, model: NamedModel | undefined): string 
       return `${name} has no sign-in`;
     case "limit":
       return `${name} hit its usage limit`;
+    case "credit":
+      return `${name} is out of credit`;
     case "cut":
       return `${name}'s reply was cut off or empty`;
     case "large":

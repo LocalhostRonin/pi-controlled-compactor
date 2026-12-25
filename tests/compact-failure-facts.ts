@@ -18,6 +18,7 @@ import {
 } from "./offline-compaction-harness.ts";
 import { registerControlledCompactor } from "../src/index.ts";
 import type { CompactSummaryAdapter } from "../src/pi/summary-adapter.ts";
+import { failureWords, reasonFromPiError, reasonFromReply } from "../src/core/failure.ts";
 
 const CHAT = `${OFFLINE_PROVIDER_ID}/${OFFLINE_MODEL_ID}`;
 const SUMMARIZER = `${OFFLINE_SUMMARIZER_PROVIDER_ID}/${OFFLINE_SUMMARIZER_MODEL_ID}`;
@@ -494,6 +495,24 @@ export function defineCompactFailureFacts(test: (name: string, run: () => Promis
     }
   });
 
+  test("common provider errors each get their own plain reason", async () => {
+    const reasons: Array<[string, string]> = [
+      ["terminated", "qwen is not answering"],
+      ["Turn prefix summarization failed: terminated", "qwen is not answering"],
+      ["other side closed", "qwen is not answering"],
+      ["Premature close", "qwen is not answering"],
+      ["402 This request requires more credits", "qwen is out of credit"],
+      ["400 Your credit balance is too low to access the API", "qwen is out of credit"],
+      ["400 request (9000 tokens) exceeds the available context size (8192 tokens)", "this chat is too large for qwen"],
+    ];
+    for (const [reply, headline] of reasons) {
+      for (const reason of [reasonFromReply(reply), reasonFromPiError(reply)]) {
+        const words = failureWords({ reason, failed: { key: "local/qwen", name: "qwen" } }, undefined);
+        assert.equal(words.boxTitle.split("\n")[0], `Not compacted: ${headline}`, reply);
+      }
+    }
+  });
+
   test("an automatic compaction stopped by a broken settings file names the fault in the file once", async () => {
     const run = await start({ chatContextWindow: 1_000, settings: "{ not json" });
     try {
@@ -934,6 +953,34 @@ export function defineCompactFailureFacts(test: (name: string, run: () => Promis
     }
   });
 
+  test("settings broken again after a retry stopped being blocked are called invalid again", async () => {
+    const presses: Array<(choice: string) => void> = [];
+    const press = () => new Promise<string>((resolve) => { presses.push(resolve); });
+    const run = await start({ settings: "{ broken", answers: [press(), press()] });
+    try {
+      const { harness } = run;
+      const chatModel = harness.session.model!;
+      fill(harness, "first topic");
+      await assert.rejects(harness.session.compact());
+
+      await harness.session.prompt("/compact-profile native");
+      await harness.session.setModel(harness.summarizerModel);
+      presses[0]!(ONCE);
+      await until("box 2", () => run.boxes.length === 2);
+      await harness.session.prompt("/compact-profile reset");
+      await harness.session.setModel(chatModel);
+      presses[1]!(`Compact once with ${OFFLINE_SUMMARIZER_MODEL_ID}, this chat's own model`);
+      await until("box 3", () => run.boxes.length === 3);
+
+      assert.equal(run.boxes[2]?.[0].split("\n")[0], "Not compacted: the compactor settings are invalid");
+      assert.equal(run.note()?.[0], "Not compacted: the compactor settings are invalid.");
+      assert.equal(run.notices.at(-1), STALE);
+      assert.equal(harness.provider.state.callCount + harness.summarizerProvider.state.callCount, 0);
+    } finally {
+      await run.harness.close();
+    }
+  });
+
   test("Try again after a summary could not be saved asks only the model that had written it", async () => {
     let answer = (_choice: string) => {};
     const late = new Promise<string>((resolve) => { answer = resolve; });
@@ -1164,6 +1211,7 @@ export function defineCompactFailureFacts(test: (name: string, run: () => Promis
 
       assert.equal(ends, 1);
       assert.equal(writer(harness), SUMMARIZER);
+      assert.equal(run.notices.filter((notice) => notice === "This chat was compacted first, so the waiting one-time compaction was dropped.").length, 1);
     } finally {
       await run.harness.close();
     }

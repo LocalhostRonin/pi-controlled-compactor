@@ -11,7 +11,7 @@ All notable changes to this project are documented here. The format follows
   once with the chat's own model, or not now. When the chat's own model failed, it says to switch models instead
   of offering the one-time choice.
 - `/compact-once`: one compaction by the chat's own model, changing no setting or profile choice. Pi saves the
-  summary as usual.
+  summary as usual. A run waiting for a reply says so if it is dropped because the chat was compacted first.
 - A note above the input that says how to compact, until a compaction succeeds.
 
 ### Changed

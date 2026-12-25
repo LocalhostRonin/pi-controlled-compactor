@@ -366,7 +366,9 @@ export function createCompactor({ agentDir, adapter, idle }: CompactorOptions): 
   ): BeforeCompactDecision => {
     const standing = failures.standing();
     const repaired = settingsResolved && standing?.reason === "settings";
-    const failure = repaired ? { ...standing, reason: "settings-unblocked" as const } : standing;
+    const settingsReason: FailureReason = settingsResolved ? "settings-unblocked" : "settings";
+    const aboutSettings = standing?.reason === "settings" || standing?.reason === "settings-unblocked";
+    const failure = standing && aboutSettings ? { ...standing, reason: settingsReason } : standing;
     const detail = repaired
       ? "The compactor settings no longer block a retry. Nothing was compacted. Type /compact to try again."
       : "The models changed after you asked for that. Nothing was compacted.";

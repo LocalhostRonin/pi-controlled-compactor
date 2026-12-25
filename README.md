@@ -370,12 +370,13 @@ Your chat is unchanged. Compacting once with gpt-6-astra changes no setting.
   Not now
 ```
 
-Until a compaction succeeds, a note above the input and the footer line `Not compacted: type /compact-once` stay in
-the chat.
+Until a compaction succeeds, a note above the input and a footer line stay in the chat. The footer line reads
+`Not compacted: type /compact-once`. When the model that failed is the chat's own, it reads
+`Not compacted: switch chat model`, and when the summary could not be saved, `Not compacted: type /compact`.
 
 The reason is one of a fixed set: the model is not answering, answered with an error, is not in your model list, has
-no sign-in or hit its usage limit; its reply was cut off or empty, or its summary was too long; the chat is too
-large for it; the summary could not be saved; or the compactor settings are invalid, or no longer block a
+no sign-in, hit its usage limit or is out of credit; its reply was cut off or empty, or its summary was too long;
+the chat is too large for it; the summary could not be saved; or the compactor settings are invalid, or no longer block a
 retry. The plugin's own messages never contain provider text.
 When the model that failed is the chat's own, there is no one-time choice: switch this chat's model, then type
 `/compact-once`. A choice that would ask a model the box did not name asks nothing, and the box is shown again naming
@@ -389,8 +390,9 @@ choice, and Pi saves the summary like any other compaction. The next compaction 
 configured replacement `prompt` is still used. If the plugin's size check finds the chat too large for that request,
 Pi's own summary by the chat model is tried instead. If that fails too, Pi prints its own error, which can include
 the provider's reply. Text typed after the command is passed on like text after `/compact`. Typed during a
-reply, it waits for the reply to end; if the chat's model changes before then, nothing is compacted. While Pi is
-already compacting, it asks you to type it again when that finishes. Escape stops the compaction.
+reply, it waits for the reply to end; if the chat's model changes before then, nothing is compacted. If Pi compacts
+the chat first, the waiting run is dropped and a notice says so. While Pi is already compacting, it asks you to type it
+again when that finishes. Escape stops the compaction.
 
 ### Automatic and idle compaction
 

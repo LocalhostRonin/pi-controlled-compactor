@@ -462,7 +462,7 @@ modes never show the running status. The writer line and the failure note are de
 
 ## Status
 
-0.1.2 is an early release of this fork. Built and tested as described below. Untested with real providers: overflow-triggered compaction, and idle compaction against a provider's cache expiry. Not included: the reconciliation pass named below. New in 0.1.2: if a separate summarizer fails during /compact, you can choose to compact once with the chat model.
+0.1.3 is an early release of this fork. Built and tested as described below. Untested with real providers: overflow-triggered compaction, and idle compaction against a provider's cache expiry. Not included: the reconciliation pass named below. New in 0.1.3: a summary model without a `prompt` of your own writes a short handover note. It can still miss a rule.
 
 - **Tested automatically:** every strategy, profile precedence, project trust gating, session profiles across
   restarts, failures, cancellation and status cleanup. The tests use a real Pi `AgentSession` and fake

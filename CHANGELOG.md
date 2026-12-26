@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-26
+
+With a summary model set and no `prompt` of your own, compaction now writes a short handover note.
+
+### Known limits
+- A summary can still lose a rule now and then. Check the note, or repeat a rule that must not be lost.
+- The short note is not much faster to write. On one long chat it took 110 and 115 seconds in two runs with a local
+  model, against 123 seconds before.
+- A custom adapter written against 0.1.2 and passed to `registerControlledCompactor` can fail: a request's
+  `summarizer.prompt` may now be unset, and the session port no longer has `complete`.
+
 ### Changed
 - **New default summary for everyone who sets a summary model.** A summarizer without `prompt` now gets the plugin's
   own handover prompt in place of Pi's: a new short note (memory files to read first, goal and your rules, where

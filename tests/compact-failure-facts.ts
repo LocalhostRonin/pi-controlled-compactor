@@ -1227,7 +1227,7 @@ export function defineCompactFailureFacts(test: (name: string, run: () => Promis
     }
   });
 
-  // PICC-39 gate note 3: only a dropped one-time run is called one.
+  // "Try again" asks the listed model, as pi's own compaction just did, so nothing the person asked for was dropped.
   test("a Try again waiting for the reply is dropped without being called a one-time compaction", async () => {
     let answer = (_choice: string) => {};
     const late = new Promise<string>((resolve) => { answer = resolve; });

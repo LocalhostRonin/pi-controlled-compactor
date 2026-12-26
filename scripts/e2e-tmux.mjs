@@ -248,7 +248,7 @@ const scenarios = {
     await pi.waitFor(() => pi.shows("Compaction summary written by e2e-summary/second."), "the notice naming the new writer");
   },
 
-  // PICC-8: an error is retried twice by default, then the next listed model writes and the line says why.
+  // An error is retried twice by default, then the next listed model writes and the line says why.
   async "next-listed-model-writes"(pi) {
     pi.writeConfig({
       version: 2,

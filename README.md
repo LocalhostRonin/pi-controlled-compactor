@@ -19,7 +19,7 @@ current chat model and its built-in prompt. That is a good default, but sometime
 - **A different summarizer.** Chat with a strong, expensive model and compact with a fast, cheap one, or use a model
   with a bigger context window for the summary.
 - **Fallbacks.** List several models; when one cannot write the summary, the next one does
-  ([Fallback order](#fallback-order)).
+  ([Fallback order](#fallback-order)). Each one asked receives the history being compacted.
 - **Your own prompt.** Keep the details your work depends on, in the shape you want.
 - **Cold-cache compaction.** Provider prompt caches expire while you are away. The next message then resends the
   whole context at the uncached price, which for a long session on a frontier model can cost a lot per turn.
@@ -180,7 +180,7 @@ A `summarizer` has a `mode` and, depending on it, more fields:
 
 | Field | Meaning |
 |---|---|
-| `mode` | `native`: Pi compacts, as it does with no configuration. `same-model`: the current chat model writes the summary. `specified`: the model named in `models` writes it. |
+| `mode` | `native`: Pi compacts, as it does with no configuration. `same-model`: the current chat model writes the summary. `specified`: a model named in `models` writes it. |
 | `models` | `specified` only, required: `provider/modelId` strings, asked in this order (see [Fallback order](#fallback-order)). |
 | `prompt` | Replace the plugin's handover prompt (see [Replacement prompt](#replacement-prompt)). |
 | `thinkingLevel` | Summarizer reasoning level: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. Compaction only. |
@@ -210,7 +210,8 @@ define is refused, and the message names it.
 ```
 
 The names above are an example: the extension ships with no model names, and asks only the models you list, in the
-order you list them.
+order you list them. Each model asked receives the history being compacted, and each try sends it again, so list only
+providers you trust with that data and expect each try to count against that provider's bill or limits.
 
 - A model that is not answering, answers with an error, hits its usage limit, is out of credit, or whose reply is cut
   off is asked again, `summaryRetries` times, one second apart. Then the next model is asked.
@@ -219,7 +220,7 @@ order you list them.
 - A model that is not in your model list or has no sign-in, or for which the chat is too large, is passed over at once.
 - A model that sends nothing for `silenceTimeoutSeconds` is passed over without a retry. The clock starts again with
   everything the model sends, so a long summary that keeps arriving is never cut off, and total time is not limited.
-  Pi's own `httpIdleTimeout` setting (5 minutes by default) can end a silent request sooner than a longer value here.
+  Pi's own `httpIdleTimeoutMs` setting (5 minutes by default) can end a silent request sooner than a longer value here.
 - Escape stops the current request and starts no other.
 - Only a complete summary is stored. The line after a compaction names the model that wrote it and why each earlier
   one was skipped.
@@ -290,7 +291,7 @@ The reply is limited by the model's own output limit and context window. `thinki
 ### Replacement prompt
 
 `prompt` replaces the plugin's handover prompt in that request. A `same-model` summarizer with a
-`prompt` sends it to the current chat model; a `specified` one sends it to the named model. Placeholders:
+`prompt` sends it to the current chat model; a `specified` one sends it to the listed models in turn. Placeholders:
 
 | Placeholder | Value |
 |---|---|
@@ -436,6 +437,9 @@ Your chat is unchanged. Compacting once with gpt-6-astra changes no setting.
   Not now
 ```
 
+When the box does not already give each listed model's reason, a line such as `Try all asks: A, B.` names the models
+the choice will ask.
+
 Until a compaction succeeds, a note above the input and a footer line stay in the chat. The footer line reads
 `Not compacted: type /compact-once`. When the model that failed is the chat's own, it reads
 `Not compacted: switch chat model`, and when the summary could not be saved, `Not compacted: type /compact`.
@@ -497,8 +501,10 @@ modes never show the running status. The writer line and the failure note are de
 ## Data and privacy
 
 - The extension makes model requests only during a compaction: the compactions a profile asks for, and one
-  compaction by the chat's own model when you type `/compact-once` or choose it in the box. A compaction takes a
-  second request when the reply is over 50,000 characters, or when Pi's own prompt is used and Pi splits a turn.
+  compaction by the chat's own model when you type `/compact-once` or choose it in the box. A listed model can be
+  tried up to 1 + `summaryRetries` times before the next one is asked. A compaction takes a second request when the
+  reply is over 50,000 characters, or when Pi's own prompt is used and Pi splits a turn. Each try sends your history
+  again, and each request may be billed.
 - It sends only the material of the compaction being run, and only to the providers you configured.
 - The extension's notices and status lines contain no conversation text, provider responses or credentials. When Pi's
   own summary fails, Pi prints its own error, which can include the provider's reply.

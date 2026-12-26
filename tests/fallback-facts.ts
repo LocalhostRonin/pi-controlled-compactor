@@ -12,7 +12,7 @@ import {
   getCompactionEntries,
 } from "./offline-compaction-harness.ts";
 import { registerControlledCompactor } from "../src/index.ts";
-import { attemptAfter, FIRST_ATTEMPT, RETRY_PAUSE_MS } from "../src/core/attempts.ts";
+import { attemptAfter, FIRST_ATTEMPT } from "../src/core/attempts.ts";
 import { failureWords, reasonFromReply, type FailureReason } from "../src/core/failure.ts";
 import { watchSilence } from "../src/pi/idle-compact.ts";
 import { summarizeWithPiPrompt, promptSummaryAdapter, type SummarizerPort } from "../src/pi/summary-adapter.ts";
@@ -29,6 +29,7 @@ interface Stand {
   id: string;
   contextWindow?: number;
   replies?: FauxResponseStep[];
+  signedOut?: boolean;
 }
 
 interface Options {
@@ -52,9 +53,11 @@ async function start(options: Options) {
       },
     }],
   });
-  const stands = new Map(options.stands.map(({ id, contextWindow = 32_000, replies = [] }) => {
+  const stands = new Map(options.stands.map(({ id, contextWindow = 32_000, replies = [], signedOut = false }) => {
     const faux = fauxProvider({ provider: `${id}-provider`, api: `${id}-api`, models: [{ id, contextWindow, maxTokens: 2_048 }] });
-    harness.modelRuntime.registerNativeProvider(faux.provider);
+    const signedIn = faux.provider.auth;
+    const auth = signedOut ? { apiKey: { name: "Faux", resolve: async () => undefined } } : signedIn;
+    harness.modelRuntime.registerNativeProvider({ ...faux.provider, auth });
     faux.setResponses(replies);
     return [id, faux];
   }));
@@ -147,7 +150,7 @@ export function defineFallbackFacts(test: (name: string, run: () => Promise<void
       const began = Date.now();
       await run.harness.session.compact();
 
-      assert.ok(Date.now() - began >= 2 * RETRY_PAUSE_MS - 50, "two pauses");
+      assert.ok(Date.now() - began >= 1_950, "two pauses of one second");
       assert.deepEqual([run.calls("first"), run.calls("second"), run.harness.provider.state.callCount], [3, 1, 0]);
       assert.equal(getCompactionEntries(run.harness).length, 1);
       assert.match(run.entry()!.summary, /^BY_SECOND[\s\S]*Summary written by second-provider\/second\./);
@@ -182,7 +185,7 @@ export function defineFallbackFacts(test: (name: string, run: () => Promise<void
       settings: { ...OWN_PROMPT, summaryRetries: 0 },
       listed: ["ghost/model", keyOf("locked"), keyOf("tiny"), keyOf("failing"), keyOf("last")],
       stands: [
-        { id: "locked", replies: [() => fauxAssistantMessage("", { stopReason: "error", errorMessage: "Provider is not configured: locked-provider" })] },
+        { id: "locked", signedOut: true },
         { id: "tiny", contextWindow: 100 },
         { id: "failing", replies: [down] },
         { id: "last", replies: [summary("BY_LAST")] },
@@ -191,7 +194,7 @@ export function defineFallbackFacts(test: (name: string, run: () => Promise<void
     try {
       await run.harness.session.compact();
 
-      assert.deepEqual([run.calls("tiny"), run.calls("failing"), run.calls("last")], [0, 1, 1]);
+      assert.deepEqual([run.calls("locked"), run.calls("tiny"), run.calls("failing"), run.calls("last")], [0, 0, 1, 1]);
       assert.equal(
         run.notices[0]![0],
         "Compaction summary written by last-provider/last. Skipped: model is not in your model list. locked has no sign-in. This chat is too large for tiny. failing is not answering.",
@@ -272,7 +275,7 @@ export function defineFallbackFacts(test: (name: string, run: () => Promise<void
       run.harness.session.abortCompaction();
       await compaction;
 
-      assert.ok(Date.now() - stopped < RETRY_PAUSE_MS / 2, "the pause ends with Escape, not with its own clock");
+      assert.ok(Date.now() - stopped < 500, "the pause ends with Escape, not with its own clock");
 
       assert.equal(run.calls("first"), 1);
       assert.equal(getCompactionEntries(run.harness).length, 0);
@@ -325,8 +328,42 @@ export function defineFallbackFacts(test: (name: string, run: () => Promise<void
       await run.compactions(2);
 
       assert.deepEqual([run.calls("first"), run.calls("third")], [1, 0]);
-      await until("the refusal", () => run.boxes.length === 2 || run.notices.some(([message]) => message === STALE));
+      await until("the refusal", () => run.boxes.length === 2);
+      assert.ok(run.notices.some(([message]) => message === STALE));
+      assert.match(run.boxes[1]![0], /^Try all asks: first, third\.$/m);
       assert.equal(getCompactionEntries(run.harness).length, 0);
+    } finally {
+      await run.harness.close();
+    }
+  });
+
+  test("after /compact-once fails, the box names every model Try all will ask", async () => {
+    const run = await start({ settings: { summaryRetries: 0 }, stands: [{ id: "first" }, { id: "second" }] });
+    try {
+      run.harness.provider.setResponses([broken, broken]);
+      await run.harness.session.prompt("/compact-once");
+      await until("the box", () => run.boxes.length === 1);
+
+      assert.match(run.boxes[0]![0], /^Try all asks: first, second\.$/m);
+      assert.ok(run.boxes[0]![1].includes("Try all 2 again"));
+    } finally {
+      await run.harness.close();
+    }
+  });
+
+  test("after a summary could not be saved, the box names every model Try all will ask", async () => {
+    const run = await start({
+      settings: OWN_PROMPT,
+      stands: [{ id: "first", replies: [summary("BY_FIRST")] }, { id: "second" }],
+    });
+    try {
+      run.harness.sessionManager.appendCompaction = () => { throw new Error("ENOSPC: no space left on device, write"); };
+      await assert.rejects(run.harness.session.compact());
+      await until("the box", () => run.boxes.length === 1);
+
+      assert.equal(run.boxes[0]![0].split("\n")[0], "Not compacted: the summary could not be saved");
+      assert.match(run.boxes[0]![0], /^Try all asks: first, second\.$/m);
+      assert.ok(run.boxes[0]![1].includes("Try all 2 again"));
     } finally {
       await run.harness.close();
     }

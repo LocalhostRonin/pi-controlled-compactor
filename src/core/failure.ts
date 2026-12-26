@@ -122,6 +122,10 @@ export function failureWords(failure: Failure, chat: NamedModel | undefined): Fa
   const reasons = noneWrote ? [reasonsOf(noneWrote)] : [];
   const boxLines = [title, ...reasons];
   if (triedFirst) boxLines.push(`Tried first: ${reasonsOf(triedFirst)}`);
+  const reasoned = new Set([...(noneWrote ?? []), ...(triedFirst ?? [])].map(({ model }) => model?.key));
+  if (again && retry.length > 1 && retry.some(({ key }) => !reasoned.has(key))) {
+    boxLines.push(`Try all asks: ${retry.map(({ name }) => name).join(", ")}.`);
+  }
   if (onceChat) boxLines.push(`Your chat is unchanged. Compacting once with ${onceChat.name} changes no setting.`);
   else if (chatFailed) boxLines.push(`Your chat is unchanged. ${SWITCH_MODEL}`);
   else boxLines.push("Your chat is unchanged.");

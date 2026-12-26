@@ -598,6 +598,20 @@ describe("compact-only extension", () => {
     expect(fx.modelRegistry.streamSimple.mock.calls[0]![2]).toMatchObject({ reasoning: "high" });
   });
 
+  // README: a thinkingLevel on its own changes nothing, so the one-time run keeps the chat's level.
+  it("leaves a one-time run at the chat's thinking level when only a thinking level is configured", async () => {
+    const fx = await fixture();
+    fx.chatModel.reasoning = true;
+    await writeProjectConfig(fx.cwd, { version: 2, default: sameModel({ thinkingLevel: "high" }) });
+    const thinkingContext = { ...fx.context, thinkingLevel: "low" } as ExtensionContext;
+
+    await compactOnce(fx);
+    await fx.beforeCompact(compactEvent(), thinkingContext);
+
+    expect(fx.modelRegistry.streamSimple.mock.calls[0]![0]).toBe(fx.chatModel);
+    expect(fx.modelRegistry.streamSimple.mock.calls[0]![2]).toMatchObject({ reasoning: "low" });
+  });
+
   it("inherits the chat thinking level for the compact summarizer when no profile level is set", async () => {
     const fx = await fixture();
     fx.alternateModel.reasoning = true;

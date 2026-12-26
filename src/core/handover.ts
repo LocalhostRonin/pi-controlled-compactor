@@ -32,9 +32,10 @@ If you cannot see that a detail was saved, treat it as not saved.
 
 ## Goal and rules
 What the user wants now.
-Then every instruction, limit and permission from the user that still applies, one short line each.
-Include the ones for older topics and the ones a memory file also holds.
-Leave out the ones that were withdrawn, replaced, or only for work that is finished.
+Then take every rule, limit, permission and standing preference in the previous summary and the conversation, one at a time.
+Write each on its own short line, also when no open step needs it and when you think a file holds it.
+Leave one out only if it was withdrawn or replaced, or was only for work that is finished.
+"Do not try to save everything" does not apply to this section.
 
 ## Where things stand
 All finished work together in one short paragraph: what exists now and where it is.

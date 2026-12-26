@@ -15,6 +15,8 @@ All notable changes to this project are documented here. The format follows
   A complete summary is no longer refused for its length, including a replacement prompt's over 32,000 characters.
 - The summary request no longer caps the reply at 80% of Pi's `reserveTokens`; the model's own output limit applies.
 - The previous summary's file lists are no longer sent back to the model, so each list appears once.
+- `/compact-once` now uses the configured `thinkingLevel` when a summary model or a `prompt` is set. Before, it used the
+  chat's own level. A `thinkingLevel` on its own still changes nothing there.
 
 ### Added
 - Paths the handover note lists under "Read first" that appear nowhere in what was sent are marked as not found.

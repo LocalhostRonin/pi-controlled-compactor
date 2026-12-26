@@ -31,8 +31,9 @@ const STALE = "The models changed after you asked for that. Nothing was compacte
 const DONE = "This chat is already compacted. Nothing was done.";
 const ALERT = `${TITLE}. Your chat is unchanged. To compact now with ${OFFLINE_MODEL_ID}, type /compact-once.`;
 
+// One attempt per model: retrying belongs to the fallback facts.
 const listing = (model: string, rest: Record<string, string> = {}) =>
-  JSON.stringify({ version: 2, default: { summarizer: { mode: "specified", models: [model], ...rest } } });
+  JSON.stringify({ version: 2, default: { summarizer: { mode: "specified", models: [model], summaryRetries: 0, ...rest } } });
 const down = () => fauxAssistantMessage("", { stopReason: "error", errorMessage: "Connection error." });
 const summary = (text: string) => () => fauxAssistantMessage(text);
 
@@ -1223,6 +1224,41 @@ export function defineCompactFailureFacts(test: (name: string, run: () => Promis
       } finally {
         await run.harness.close();
       }
+    }
+  });
+
+  // PICC-39 gate note 3: only a dropped one-time run is called one.
+  test("a Try again waiting for the reply is dropped without being called a one-time compaction", async () => {
+    let answer = (_choice: string) => {};
+    const late = new Promise<string>((resolve) => { answer = resolve; });
+    const run = await start({ chatContextWindow: 1_000, answers: [late] });
+    try {
+      const { harness } = run;
+      fill(harness, "first topic ".repeat(20));
+      let release = () => {};
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      harness.provider.setResponses([async () => { await held; return fauxAssistantMessage("reply ".repeat(600)); }]);
+      harness.summarizerProvider.setResponses([down, summary("BY_LISTED"), summary("BY_LISTED_SPLIT")]);
+      let ends = 0;
+      harness.session.subscribe((event) => {
+        if (event.type === "compaction_end") ends++;
+      });
+
+      await assert.rejects(harness.session.compact());
+      await until("the box", () => run.boxes.length === 1);
+      const reply = harness.session.prompt("go on");
+      await until("the reply to start", () => harness.provider.state.callCount === 1);
+      answer(AGAIN);
+      for (let step = 0; step < 20; step++) await turn();
+      release();
+      await reply;
+      await run.compactions(2);
+      for (let step = 0; step < 20; step++) await turn();
+
+      assert.equal(ends, 2);
+      assert.equal(run.notices.at(-1), `Compaction summary written by ${SUMMARIZER}.`);
+    } finally {
+      await run.harness.close();
     }
   });
 

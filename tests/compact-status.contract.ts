@@ -178,7 +178,8 @@ test("a fail-closed configured failure clears the status without a success notic
     createExtensions: (paths) => [compactorExtension(paths)],
   });
   try {
-    await writeProfile(harness.cwd, { version: 2, default: { summarizer: { mode: "same-model", prompt: "summarize {{conversation}}" } } });
+    // One attempt: an empty reply is otherwise asked for again, and fallback.contract.ts owns that.
+    await writeProfile(harness.cwd, { version: 2, default: { summarizer: { mode: "same-model", prompt: "summarize {{conversation}}", summaryRetries: 0 } } });
     const { calls } = await bindMode(harness, "tui");
     appendConversation(harness, [
       { user: "FAIL_CLOSED_STATUS_TASK_FACT_".repeat(3), assistant: "old answer" },

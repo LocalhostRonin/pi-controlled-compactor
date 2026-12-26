@@ -1,5 +1,6 @@
 export type FailureReason =
   | "unreachable"
+  | "silent"
   | "errored"
   | "missing"
   | "sign-in"
@@ -16,20 +17,26 @@ export interface NamedModel {
   name: string;
 }
 
+export interface Skipped {
+  model: NamedModel | undefined;
+  reason: FailureReason;
+}
+
 export interface Failure {
   reason: FailureReason;
   failed?: NamedModel | undefined;
-  listed?: NamedModel | undefined;
-  listedReason?: FailureReason | undefined;
+  listed?: readonly NamedModel[] | undefined;
+  triedFirst?: readonly Skipped[] | undefined;
+  noneWrote?: readonly Skipped[] | undefined;
 }
 
 const REPLY_ERRORS: ReadonlyArray<readonly [RegExp, FailureReason]> = [
   [/\b429\b|rate[ _-]?limit|usage[ _-]?limit|quota/i, "limit"],
-  [/api[ _-]?key|authentication|unauthorized|\/login|\b40[13]\b/i, "sign-in"],
+  [/api[ _-]?key|authentication|unauthorized|provider is not configured|\/login|\b40[13]\b/i, "sign-in"],
   [/context[ _-]?(length|window)|maximum context|exceeds the available context size|(prompt|request|input) (is )?too (long|large)/i, "large"],
-  [/\b402\b|credit balance is too low/i, "credit"],
+  [/(?:^|: |status(?: code)?:? )402\b|credit balance is too low/i, "credit"],
   [/token cap/i, "cut"],
-  [/connection error|connection refused|ECONNREFUSED|ECONNRESET|ENOTFOUND|EHOSTUNREACH|ETIMEDOUT|fetch failed|timed? ?out|socket hang up|other side closed|premature close|(?:^|: )terminated\.?$|network|\b50[234]\b/i, "unreachable"],
+  [/connection error|connection refused|ECONNREFUSED|ECONNRESET|ENOTFOUND|EHOSTUNREACH|ETIMEDOUT|fetch failed|timed? ?out|socket hang up|other side closed|premature close|(?:^|failed: )terminated\.?$|network|\b50[234]\b/i, "unreachable"],
 ];
 
 const STORAGE_FAULT = /\b(ENOSPC|EDQUOT|EROFS|EACCES|EPERM|EIO)\b/;
@@ -44,11 +51,13 @@ export function reasonFromPiError(errorMessage: string): FailureReason {
   return reasonFromReply(errorMessage);
 }
 
-function headline(reason: FailureReason, model: NamedModel | undefined): string {
+export function headline(reason: FailureReason, model: NamedModel | undefined): string {
   const name = model?.name ?? "the summary model";
   switch (reason) {
     case "unreachable":
       return `${name} is not answering`;
+    case "silent":
+      return `${name} sent nothing in time`;
     case "errored":
       return `${name} answered with an error`;
     case "missing":
@@ -72,6 +81,19 @@ function headline(reason: FailureReason, model: NamedModel | undefined): string 
   }
 }
 
+export function reasonsOf(skipped: readonly Skipped[]): string {
+  return skipped
+    .map(({ model, reason }) => {
+      const words = headline(reason, model);
+      return `${words.replace(/^this /, "This ")}.`;
+    })
+    .join(" ");
+}
+
+export function noneWroteWords(count: number): string {
+  return `none of your ${count} summary models could write it`;
+}
+
 export const NOT_NOW = "Not now";
 
 export interface FailureWords {
@@ -87,15 +109,19 @@ const SWITCH_MODEL = "Switch this chat's model, then type /compact-once.";
 const RETRY_WITH_CURRENT_SETTINGS = "To try again: /compact";
 
 export function failureWords(failure: Failure, chat: NamedModel | undefined): FailureWords {
-  const title = `Not compacted: ${headline(failure.reason, failure.failed)}`;
-  const chatFailed = chat !== undefined && failure.reason !== "unsaved" && failure.failed?.key === chat.key;
+  const { noneWrote, triedFirst } = failure;
+  const title = `Not compacted: ${noneWrote ? noneWroteWords(noneWrote.length) : headline(failure.reason, failure.failed)}`;
+  const askedAndFailed = [failure.failed, ...(noneWrote ?? []).map(({ model }) => model)];
+  const chatFailed = chat !== undefined && failure.reason !== "unsaved" && askedAndFailed.some((model) => model?.key === chat.key);
   const onceChat = chatFailed || failure.reason === "unsaved" ? undefined : chat;
-  const retry = failure.listed ?? failure.failed;
-  const untriedChat = chat !== undefined && failure.failed?.key !== chat.key && retry?.key === chat.key;
-  const tried = untriedChat ? undefined : retry;
-  const again = untriedChat ? undefined : tried ? `Try ${tried.name} again` : "Try again";
-  const boxLines = [title];
-  if (failure.listed && failure.listedReason) boxLines.push(`Tried first: ${headline(failure.listedReason, failure.listed)}.`);
+  const retry = failure.listed ?? (failure.failed ? [failure.failed] : []);
+  const only = retry.length === 1 ? retry[0] : undefined;
+  const untriedChat = chat !== undefined && failure.failed?.key !== chat.key && only?.key === chat.key;
+  const retryName = retry.length > 1 ? `all ${retry.length}` : only?.name;
+  const again = untriedChat ? undefined : retryName === undefined ? "Try again" : `Try ${retryName} again`;
+  const reasons = noneWrote ? [reasonsOf(noneWrote)] : [];
+  const boxLines = [title, ...reasons];
+  if (triedFirst) boxLines.push(`Tried first: ${reasonsOf(triedFirst)}`);
   if (onceChat) boxLines.push(`Your chat is unchanged. Compacting once with ${onceChat.name} changes no setting.`);
   else if (chatFailed) boxLines.push(`Your chat is unchanged. ${SWITCH_MODEL}`);
   else boxLines.push("Your chat is unchanged.");
@@ -108,7 +134,7 @@ export function failureWords(failure: Failure, chat: NamedModel | undefined): Fa
       alert: `To compact now with ${onceChat.name}, type /compact-once.`,
     };
   } else if (chatFailed) {
-    const listedIsAnother = retry !== undefined && retry.key !== chat.key;
+    const listedIsAnother = retry.some((model) => model.key !== chat.key);
     wayOut = { note: [SWITCH_MODEL, ...(listedIsAnother ? [RETRY_WITH_CURRENT_SETTINGS] : [])], footer: "Not compacted: switch chat model", alert: SWITCH_MODEL };
   } else {
     wayOut = { note: [RETRY_WITH_CURRENT_SETTINGS], footer: "Not compacted: type /compact", alert: "To try again, type /compact." };
@@ -117,8 +143,8 @@ export function failureWords(failure: Failure, chat: NamedModel | undefined): Fa
     boxTitle: boxLines.join("\n"),
     again,
     once: onceChat && `Compact once with ${onceChat.name}, this chat's own model`,
-    note: [`${title}.`, ...wayOut.note],
+    note: [`${title}.`, ...reasons, ...wayOut.note],
     footer: wayOut.footer,
-    alert: `${title}. Your chat is unchanged. ${wayOut.alert}`,
+    alert: [`${title}.`, ...reasons, "Your chat is unchanged.", wayOut.alert].join(" "),
   };
 }

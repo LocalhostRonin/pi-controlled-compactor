@@ -16,7 +16,7 @@ import { COMPACT_FAILURE_STATUS_KEY, COMPACT_STATUS_KEY } from "../src/core/stat
 import { CompactInputBudgetError } from "../src/core/summary.ts";
 import registerWithPiAgentDir, { registerControlledCompactor } from "../src/pi/extension.ts";
 import { CONFIG_FILE_NAME } from "../src/store/config-files.ts";
-import { abortedSignal, assistantResponse, compactEvent, fakeModel, fakePi } from "./compaction-fakes.ts";
+import { abortedSignal, assistantResponse, compactEvent, fakeModel, fakePi, replyStream } from "./compaction-fakes.ts";
 
 const UNAVAILABLE = "ghost/missing wrote no summary: it is not available";
 const headline = (what) => `Not compacted: ${what}`;
@@ -35,8 +35,8 @@ const CHAT = "chat/chat-model";
 const DEFAULT_IDLE = "on, after 60 min idle, at least 50000 context tokens";
 const ONE_IDLE_PERIOD = 60_000;
 
-const specified = (model, rest = {}) => ({ summarizer: { mode: "specified", models: [model], ...rest } });
-const sameModel = (rest) => ({ summarizer: { mode: "same-model", ...rest } });
+const specified = (model, rest = {}) => ({ summarizer: { mode: "specified", models: [model], summaryRetries: 0, ...rest } });
+const sameModel = (rest) => ({ summarizer: { mode: "same-model", summaryRetries: 0, ...rest } });
 const native = { summarizer: { mode: "native" } };
 
 const sessionEntry = (profile) => ({ type: "custom", customType: SESSION_PROFILE_ENTRY, data: { version: 1, profile } });
@@ -82,7 +82,7 @@ async function fixture(t, { mode = "tui", projectTrusted = true, hasUI = mode ==
     },
     modelRegistry: {
       find: (provider, id) => models.get(`${provider}/${id}`),
-      streamSimple: () => ({ result: async () => assistantResponse("registry stream") }),
+      streamSimple: () => replyStream(async () => assistantResponse("registry stream")),
     },
     sessionManager: { getBranch: () => branch, getSessionId: () => "session-1", getSessionFile: () => join(root, "session-1.jsonl") },
     isIdle: () => true,

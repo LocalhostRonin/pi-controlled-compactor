@@ -48,7 +48,7 @@ test("the summary request Pi's provider code sends carries the thinking level an
   const session: CustomSummaryRequest["session"] = { thinkingLevel: () => undefined, streamSimple: registry.streamSimple.bind(registry) };
 
   for (const prompt of [undefined, "summarize {{conversation}}"]) {
-    const result = await promptSummaryAdapter.summarize({ event, session, model, summarizer: { mode: "specified", models: ["local/thinker"], thinkingLevel: "high", ...(prompt ? { prompt } : {}) } });
+    const result = await promptSummaryAdapter.summarize({ event, session, model, summarizer: { mode: "specified", models: ["local/thinker"], thinkingLevel: "high", ...(prompt ? { prompt } : {}) }, silenceLimitMs: 60_000 });
     assert.match(result.summary, /^a note\n/);
   }
 

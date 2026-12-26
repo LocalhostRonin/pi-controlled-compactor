@@ -124,8 +124,9 @@ export function defineFallbackFacts(test: (name: string, run: () => Promise<void
     const askedAgain: Record<FailureReason, boolean> = {
       unreachable: true,
       errored: true,
-      limit: true,
-      credit: true,
+      // The person's choice: neither is retried, a short rate limit included.
+      limit: false,
+      credit: false,
       cut: true,
       silent: false,
       large: false,

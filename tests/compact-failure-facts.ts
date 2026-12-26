@@ -508,6 +508,11 @@ export function defineCompactFailureFacts(test: (name: string, run: () => Promis
       ["Premature close", "qwen is not answering"],
       ["402 This request requires more credits", "qwen is out of credit"],
       ["400 Your credit balance is too low to access the API", "qwen is out of credit"],
+      // The person's choice sends a limit or no credit to the next model at once, so each wording must be told apart from an error.
+      [`xai API error (402): {"error":"Your team has used all available credits"}`, "qwen is out of credit"],
+      [`400 {"type":"error","error":{"type":"invalid_request_error","message":"You're out of extra usage. Add more and keep going."}}`, "qwen is out of credit"],
+      [`400 {"type":"error","error":{"type":"invalid_request_error","message":"Third-party apps now draw from your extra usage, not your plan limits. Add more and keep going."}}`, "qwen is out of credit"],
+      ["Throttling error: Too many tokens, please wait before trying again.", "qwen hit its usage limit"],
       ["400 request (9000 tokens) exceeds the available context size (8192 tokens)", "this chat is too large for qwen"],
     ];
     for (const [reply, headline] of reasons) {

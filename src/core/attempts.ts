@@ -18,11 +18,11 @@ function mayAnswerIfAskedAgain(reason: FailureReason): boolean {
   switch (reason) {
     case "unreachable":
     case "errored":
-    case "limit":
-    case "credit":
     case "cut":
       return true;
     case "silent":
+    case "limit":
+    case "credit":
     case "large":
     case "sign-in":
     case "missing":

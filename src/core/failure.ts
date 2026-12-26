@@ -31,10 +31,10 @@ export interface Failure {
 }
 
 const REPLY_ERRORS: ReadonlyArray<readonly [RegExp, FailureReason]> = [
-  [/\b429\b|rate[ _-]?limit|usage[ _-]?limit|quota/i, "limit"],
+  [/\b429\b|rate[ _-]?limit|usage[ _-]?limit|quota|\bThrottling error:/i, "limit"],
   [/api[ _-]?key|authentication|unauthorized|provider is not configured|\/login|\b40[13]\b/i, "sign-in"],
   [/context[ _-]?(length|window)|maximum context|exceeds the available context size|(prompt|request|input) (is )?too (long|large)/i, "large"],
-  [/(?:^|: |status(?: code)?:? )402\b|credit balance is too low/i, "credit"],
+  [/(?:^|: |status(?: code)?:? )402\b|\bAPI error \(402\):|credit balance is too low|extra usage/i, "credit"],
   [/token cap/i, "cut"],
   [/connection error|connection refused|ECONNREFUSED|ECONNRESET|ENOTFOUND|EHOSTUNREACH|ETIMEDOUT|fetch failed|timed? ?out|socket hang up|other side closed|premature close|(?:^|failed: )terminated\.?$|network|\b50[234]\b/i, "unreachable"],
 ];

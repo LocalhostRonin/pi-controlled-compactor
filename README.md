@@ -185,7 +185,7 @@ A `summarizer` has a `mode` and, depending on it, more fields:
 | `prompt` | Replace the plugin's handover prompt (see [Replacement prompt](#replacement-prompt)). |
 | `thinkingLevel` | Summarizer reasoning level: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. Compaction only. |
 | `failurePolicy` | `fail` (default) or `native`. See [Failures](#failures). |
-| `summaryRetries` | How many more times a model that answered with an error is asked before the next one: 0 or more, default 2. |
+| `summaryRetries` | How many more times a failed model is asked before the next one: 0 or more, default 2. Some failures are never retried (see [Fallback order](#fallback-order)). |
 | `silenceTimeoutSeconds` | How long a model may send nothing before it counts as hanging: 1 to 86400, default 120. |
 
 A `same-model` summarizer with no `prompt` does not intercept compaction: Pi compacts as usual, so a
@@ -213,8 +213,10 @@ The names above are an example: the extension ships with no model names, and ask
 order you list them. Each model asked receives the history being compacted, and each try sends it again, so list only
 providers you trust with that data and expect each try to count against that provider's bill or limits.
 
-- A model that is not answering, answers with an error, hits its usage limit, is out of credit, or whose reply is cut
-  off is asked again, `summaryRetries` times, one second apart. Then the next model is asked.
+- A model that is not answering, answers with an error, or whose reply is cut off is asked again, `summaryRetries`
+  times, one second apart. Then the next model is asked.
+- A model that hits a usage limit, a short rate limit included, or is out of credit is not asked again: the next model
+  is asked at once.
 - A complete summary is never refused for its length, and its length never moves on to the next model: a long one is
   shortened by the model that wrote it (see [Model only](#model-only)).
 - A model that is not in your model list or has no sign-in, or for which the chat is too large, is passed over at once.

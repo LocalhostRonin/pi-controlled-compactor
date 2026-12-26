@@ -232,13 +232,15 @@ continues the work, not a longer copy of the previous summary, under these headi
 
 - **Read first**: memory files the conversation shows being written to, such as notes, plans and logs. Left out when
   there is none.
-- **Goal and rules**: what you want now, and every instruction, limit and permission of yours that still applies.
+- **Goal and rules**: what you want now, and every rule, limit, permission and standing preference of yours that still
+  applies.
 - **Where things stand**: finished work in one paragraph, then what is half done or blocked.
 - **Next steps**: the open steps, each with the decisions, paths and error messages it needs.
 
-The note leaves out what no open step needs and what the conversation shows was saved in a listed memory file. The
-prompt names no length: the open work decides it. Text typed after `/compact` is sent along. A split turn goes in the
-same request.
+The prompt asks the model to leave out what no open step needs and what the conversation shows was saved in a listed
+memory file. Your rules and standing preferences are the exception: it asks for each one still in force, also when no
+open step needs it or a file seems to hold it. A model can still miss one. The prompt names no length: the open work and
+your rules decide it. Text typed after `/compact` is sent along. A split turn goes in the same request.
 
 A path under **Read first** that appears nowhere in what was sent is kept and marked
 `(path not found in the conversation)`. A path also counts as found when the folder part and the rest of it each appear,

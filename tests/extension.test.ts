@@ -252,7 +252,11 @@ describe("compact-only extension", () => {
     expect(fx.modelRegistry.streamSimple).toHaveBeenCalledOnce();
     expect(fx.modelRegistry.streamSimple.mock.calls[0]![0]).toBe(fx.alternateModel);
     expect(fx.modelRegistry.streamSimple.mock.calls[0]![2]).not.toMatchObject({ sessionId: "offline-session" });
-    expect(fx.modelRegistry.streamSimple.mock.calls[0]![1].messages[0]!.content[0]!.text).toContain("Write a handover note for the assistant");
+    const sent = String(fx.modelRegistry.streamSimple.mock.calls[0]![1].messages[0]!.content[0]!.text);
+    expect(sent).toContain("Write a handover note for the assistant");
+    // Regression: notes dropped the user's rules that no open step needed or that a memory file seemed to hold.
+    const rulesSection = sent.slice(sent.indexOf("## Goal and rules"), sent.indexOf("## Where things stand"));
+    expect(rulesSection).toContain("also when no open step needs it and when you think a file holds it");
     expect(fx.context.model).toBe(originalChatModel);
     expect(result.compaction.details).toEqual({
       readFiles: ["src/a.ts"],

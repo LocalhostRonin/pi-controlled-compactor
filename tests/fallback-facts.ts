@@ -414,6 +414,28 @@ export function defineFallbackFacts(test: (name: string, run: () => Promise<void
     await assert.rejects(summarizeWithPiPrompt(request(portWith(["start", "text_delta"], 200))), { name: "SilentModelError" });
   });
 
+  // Guard: a hanging local machine must be let go. One that serves a single request at a time stays busy with a request
+  // left open, so the next try would wait behind it.
+  test("the request of a model that fell silent is stopped, with a replacement prompt and with pi's own", async () => {
+    const signals: AbortSignal[] = [];
+    const hang = (_model: unknown, _context: unknown, options: { signal: AbortSignal }) => {
+      signals.push(options.signal);
+      return replyStream(() => new Promise<never>(() => undefined));
+    };
+    const request = {
+      event: compactEvent() as never,
+      session: { thinkingLevel: () => undefined, streamSimple: hang } as unknown as SummarizerPort,
+      model: fakeModel("other", "slow") as never,
+      summarizer: { mode: "same-model" as const, prompt: "Summarize {{conversation}}" },
+      silenceLimitMs: 50,
+    };
+
+    await assert.rejects(promptSummaryAdapter.summarize(request), { name: "SilentModelError" });
+    await assert.rejects(summarizeWithPiPrompt(request), { name: "SilentModelError" });
+
+    assert.deepEqual(signals.map((signal) => signal.aborted), [true, true]);
+  });
+
   // Escape can land after pi's own check and before the request is made, when no abort event follows.
   test("a request made after Escape is stopped at once", async () => {
     const watch = watchSilence(60_000, abortedSignal());

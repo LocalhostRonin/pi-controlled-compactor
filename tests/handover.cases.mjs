@@ -60,7 +60,7 @@ test("a note still over the ceiling after shortening is saved, said, and not ask
 });
 
 // A hung shortening must not cost the note that is already whole.
-test("a shortening request that sends nothing is left after the silence limit, and the first note is saved", async () => {
+test("a shortening request that sends nothing is left after the silence limit, and the first note is saved", { timeout: 5_000 }, async () => {
   const session = summarizer([assistantResponse(OVER)]);
   const whole = session.streamSimple;
   session.streamSimple = (model, context) =>

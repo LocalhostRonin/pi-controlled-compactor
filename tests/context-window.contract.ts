@@ -61,7 +61,6 @@ test("a chat model with an unknown window still has its compaction written by th
     ]);
     harness.summarizerProvider.setResponses([
       () => fauxAssistantMessage("ZERO_WINDOW_HISTORY_SUMMARY"),
-      () => fauxAssistantMessage("ZERO_WINDOW_SPLIT_PREFIX_SUMMARY"),
     ]);
 
     const result = await harness.session.compact();
@@ -69,7 +68,7 @@ test("a chat model with an unknown window still has its compaction written by th
     assert.match(result.summary, /ZERO_WINDOW_HISTORY_SUMMARY/);
     assert.equal(getCompactionEntries(harness).at(-1)?.fromHook, true);
     assert.equal(harness.provider.state.callCount, 0, "the chat model with the unknown window wrote no summary");
-    assert.equal(harness.summarizerProvider.state.callCount, 2);
+    assert.equal(harness.summarizerProvider.state.callCount, 1);
   } finally {
     await harness.close();
   }

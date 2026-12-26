@@ -38,7 +38,7 @@ offered after a failed compaction start one when you ask.
             ▼
  session_before_compact ──► resolve summarizer ──► none / native ──► return nothing: Pi compacts natively
                                    │
-                                   ├── model only ────────► Pi's own compact() with another model
+                                   ├── model only ────────► one request with the plugin's handover prompt
                                    └── prompt ────────────► one request with your prompt
                                    │
                                    ▼
@@ -106,7 +106,7 @@ Chat with an expensive model and compact with a fast, cheap one. For example, wh
 ```
 
 Models are exact, case-sensitive `provider/modelId` values from `pi --list-models`. Pi's registry provides their
-credentials. Run `/compact` and the summary comes from Gemini through Pi's own compaction prompt, while chat stays on
+credentials. Run `/compact` and Gemini writes the summary as a short [handover note](#model-only), while chat stays on
 astra. During the compaction the footer shows `Manual compact (gemini-3.8-flash)` (`Auto compact (...)` for automatic
 ones). Use `default` instead of `models` to compact every chat model this way.
 
@@ -180,7 +180,7 @@ A `summarizer` has a `mode` and, depending on it, more fields:
 |---|---|
 | `mode` | `native`: Pi compacts, as it does with no configuration. `same-model`: the current chat model writes the summary. `specified`: the model named in `models` writes it. |
 | `models` | `specified` only, required: `provider/modelId` strings. The first one is used. |
-| `prompt` | Replace Pi's compaction prompt (see [Replacement prompt](#replacement-prompt)). |
+| `prompt` | Replace the plugin's handover prompt (see [Replacement prompt](#replacement-prompt)). |
 | `thinkingLevel` | Summarizer reasoning level: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. Compaction only. |
 | `failurePolicy` | `fail` (default) or `native`. See [Failures](#failures). |
 
@@ -226,20 +226,36 @@ broken, so you always have a way back to Pi's own compaction.
 
 ### Model only
 
-With a `specified` summarizer and no `prompt` (and optionally a `thinkingLevel`), the extension calls Pi's exported `compact()` helper with that
-model. The prompt, split-turn handling and file tracking are Pi's own. The extension adds its
-[request to keep what later turns need](#after-a-compaction) to the text you typed after `/compact`, and its recovery
-section and the writer's name to the result.
+With a `specified` summarizer and no `prompt` (and optionally a `thinkingLevel`), the extension sends that model one
+request with its own prompt, the same for every model. It asks for a new handover note for the assistant that
+continues the work, not a longer copy of the previous summary, under these headings:
 
-When Pi splits a turn, it summarizes the history and the beginning of the split turn separately and joins the two
-parts. The extension adds a `[HISTORY]` and a `[TURN_PREFIX]` label to Pi's separator. The labels say where each part
-came from, not which one is more reliable: a turn prefix can quote old tasks. Each label tells the model to resolve
-conflicting status from explicit completion evidence and the retained messages. If the separator is missing or
-appears more than once, the summary passes through unchanged.
+- **Read first**: memory files the conversation shows being written to, such as notes, plans and logs. Left out when
+  there is none.
+- **Goal and rules**: what you want now, and every instruction, limit and permission of yours that still applies.
+- **Where things stand**: finished work in one paragraph, then what is half done or blocked.
+- **Next steps**: the open steps, each with the decisions, paths and error messages it needs.
+
+The note leaves out what no open step needs and what the conversation shows was saved in a listed memory file. The
+prompt names no length: the open work decides it. Text typed after `/compact` is sent along. A split turn goes in the
+same request.
+
+A path under **Read first** that appears nowhere in what was sent is kept and marked
+`(path not found in the conversation)`. A path also counts as found when the folder part and the rest of it each appear,
+split at any separator. The check does not read your disk, and it checks no other section.
+
+The file lists of the previous summary are not sent back to the model. The current lists are appended once as
+`<read-files>` and `<modified-files>` tags, each summary's lists shortened to at most 8,000 characters.
+
+A note over 50,000 characters is sent back to the same model once, with a request to halve it. The shorter complete
+note is saved. If that attempt fails or comes back no shorter, the first one is saved whole. Either way the line
+naming the writer says so. A complete summary is never refused for its length.
+
+The reply is limited by the model's own output limit and context window. `thinkingLevel` is sent with the request.
 
 ### Replacement prompt
 
-`prompt` replaces Pi's compaction prompt with one request to the summarizer. A `same-model` summarizer with a
+`prompt` replaces the plugin's handover prompt in that request. A `same-model` summarizer with a
 `prompt` sends it to the current chat model; a `specified` one sends it to the named model. Placeholders:
 
 | Placeholder | Value |
@@ -251,7 +267,8 @@ appears more than once, the summary passes through unchanged.
 
 A placeholder you leave out is appended in a labeled block when it has a value, so the conversation is always
 included. Unknown placeholders are rejected when the configuration is loaded. Read and modified files are appended as `<read-files>` and
-`<modified-files>` tags, like Pi does.
+`<modified-files>` tags, and a note over 50,000 characters is shortened, as under [Model only](#model-only). Paths
+are not checked in the reply to your own prompt.
 
 ## After a compaction
 
@@ -261,6 +278,7 @@ the model behind it can differ:
 
 ```
 Compaction summary written by google/gemini-3.8-flash.
+Compaction summary written by google/gemini-3.8-flash. The summary was shortened from 61,204 to 28,950 characters.
 Compaction summary written by openai-codex/gpt-6-astra, the chat model (Pi's own summary).
 ```
 
@@ -274,10 +292,9 @@ result, the writer line and the input box; only the local folder path in the foo
 
 A summary written through this extension also carries two things Pi's own summaries do not:
 
-- **A request to keep what later turns need**: goals, constraints and permissions, verified facts and how they
-  were verified, exact paths, symbols and error messages, open items, and `context-evidence:<sha256>` references.
-  It is added to whatever you typed after `/compact`, or to the system prompt of a
-  [replacement prompt](#replacement-prompt).
+- **A request to keep what later turns need**: the [handover prompt](#model-only) asks for your rules, the open
+  steps with their exact paths and errors, and any `context-evidence:<sha256>` reference of a kept fact. A
+  [replacement prompt](#replacement-prompt) gets the request in its system prompt.
 - **One recovery section** at the end, between `<context-recovery>` tags: the path of the session transcript, the
   newest compacted user messages word for word (oldest first, without duplicates, at most 1,000 characters each and
   8,000 in total), and the name of the model that wrote the summary. It is rebuilt on every compaction, from the
@@ -375,8 +392,7 @@ Until a compaction succeeds, a note above the input and a footer line stay in th
 `Not compacted: switch chat model`, and when the summary could not be saved, `Not compacted: type /compact`.
 
 The reason is one of a fixed set: the model is not answering, answered with an error, is not in your model list, has
-no sign-in, hit its usage limit or is out of credit; its reply was cut off or empty, or its summary was too long;
-the chat is too large for it; the summary could not be saved; or the compactor settings are invalid, or no longer block a
+no sign-in, hit its usage limit or is out of credit; its reply was cut off or empty; the chat is too large for it; the summary could not be saved; or the compactor settings are invalid, or no longer block a
 retry. The plugin's own messages never contain provider text.
 When the model that failed is the chat's own, there is no one-time choice: switch this chat's model, then type
 `/compact-once`. A choice that would ask a model the box did not name asks nothing, and the box is shown again naming
@@ -386,8 +402,11 @@ box shown again can offer only Not now.
 ### `/compact-once`
 
 Compacts this chat once with its own model, whether or not anything failed. It changes no setting and no profile
-choice, and Pi saves the summary like any other compaction. The next compaction asks the model you listed first. A
-configured replacement `prompt` is still used. If the plugin's size check finds the chat too large for that request,
+choice, and Pi saves the summary like any other compaction. The next compaction asks the model you listed first. With
+a summary model or a `prompt` configured, the chat model gets the same request that model would, with the same
+`thinkingLevel`. With neither, it
+writes the summary with Pi's own prompt. When Pi splits a turn there, the extension adds a `[HISTORY]` and a
+`[TURN_PREFIX]` label to Pi's separator, saying where each part came from. If the plugin's size check finds the chat too large for that request,
 Pi's own summary by the chat model is tried instead. If that fails too, Pi prints its own error, which can include
 the provider's reply. Text typed after the command is passed on like text after `/compact`. Typed during a
 reply, it waits for the reply to end; if the chat's model changes before then, nothing is compacted. If Pi compacts
@@ -414,7 +433,7 @@ and footer line stay.
 The note and footer line are not saved in the session, so restarting Pi drops them. A host that keeps them across an
 extension reload shows them until the next compaction succeeds. JSON and print runs show no box, note or notice.
 
-The model-only and replacement-prompt strategies are not split into parts. If the history does not fit the
+The handover prompt and a replacement prompt are not split into parts. If the history does not fit the
 summarizer's context window, they fail before any request. Pick a summarizer with
 a large enough window, or set `failurePolicy: "native"`.
 
@@ -429,8 +448,8 @@ modes never show the running status. The writer line and the failure note are de
 ## Data and privacy
 
 - The extension makes model requests only during a compaction: the compactions a profile asks for, and one
-  compaction by the chat's own model when you type `/compact-once` or choose it in the box. A compaction that splits
-  a turn can take two requests.
+  compaction by the chat's own model when you type `/compact-once` or choose it in the box. A compaction takes a
+  second request when the reply is over 50,000 characters, or when Pi's own prompt is used and Pi splits a turn.
 - It sends only the material of the compaction being run, and only to the providers you configured.
 - The extension's notices and status lines contain no conversation text, provider responses or credentials. When Pi's
   own summary fails, Pi prints its own error, which can include the provider's reply.
@@ -453,8 +472,8 @@ modes never show the running status. The writer line and the failure note are de
   taken from everyday use, and no real-model run on Linux is recorded yet. The upstream project tried a few real providers.
   Overflow-triggered compaction has not been reproduced with a real provider. Idle compaction has not yet been run against a real
   provider's cache expiry; `afterIdleMinutes` is your statement of the cache retention.
-- **Not included:** a reconciliation pass that resolves contradictions between the two parts of a split-turn summary.
-  The labels only mark which part is which.
+- **Not included:** a reconciliation pass that resolves contradictions between the two parts of a split-turn summary
+  that Pi's own prompt wrote. The labels only mark which part is which.
 
 ## Development
 

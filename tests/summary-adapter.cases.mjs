@@ -8,7 +8,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { promptSummaryAdapter, summarizeWithPiPrompt } from "../src/pi/summary-adapter.ts";
 import { VERSION } from "@earendil-works/pi-coding-agent";
-import { CompactInputBudgetError, MAX_REPLACEMENT_SUMMARY_CHARS, REPLACEMENT_SYSTEM_PROMPT, SPLIT_TURN_MARKER } from "../src/core/summary.ts";
+import { CompactInputBudgetError, REPLACEMENT_SYSTEM_PROMPT, SPLIT_TURN_MARKER } from "../src/core/summary.ts";
+import { MAX_SUMMARY_CHARS } from "../src/core/handover.ts";
 import { abortedSignal, assistantResponse, compactEvent, fakeModel, preparation, usage } from "./compaction-fakes.ts";
 
 const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -23,17 +24,14 @@ function summarizer({ completions = [], streams = [], thinking = undefined, onRe
     completed,
     streamed,
     thinkingLevel: () => thinking,
-    complete: async (model, request, options) => {
-      completed.push({ model, request, options });
-      onResponse?.();
-      return completions.shift() ?? assistantResponse("offline custom summary");
-    },
+    // The plugin's own requests and Pi's carry different system prompts, so each lands in its own record.
     streamSimple: (model, request, options) => {
-      streamed.push({ model, request, options });
+      const own = request.systemPrompt?.startsWith("You are a compaction summarizer");
+      (own ? completed : streamed).push({ model, request, options });
       return {
         result: async () => {
           onResponse?.();
-          return streams.shift() ?? assistantResponse("offline native-prompt summary");
+          return (own ? completions : streams).shift() ?? assistantResponse(own ? "offline custom summary" : "offline native-prompt summary");
         },
       };
     },
@@ -73,20 +71,19 @@ test("a replacement prompt gets its own request, the file tags appended, and a r
   const prompt = sent.messages[0].content[0].text;
   assert.match(prompt, /^summarize \[User\]: Implement the compact-only extension/);
   assert.match(prompt, /<manual-compact-instructions>\nfocus on risks\n<\/manual-compact-instructions>$/);
-  assert.equal(options.maxTokens, 819);
+  assert.equal("maxTokens" in options, false, "the model's own output limit applies");
   assert.equal(options.cacheRetention, "none");
   assert.equal(options.signal, event.signal);
   assert.match(options.sessionId, UUID_V7);
   assert.equal("reasoning" in options, false, "a model that does not reason is never asked to");
 });
 
-test("each replacement request gets a fresh session id, and the output cap follows the model when it is lower", async () => {
+// The reply gets room beyond the old share of the reserve.
+test("each replacement request gets a fresh session id and no output cap of the plugin's own", async () => {
   const session = summarizer();
-  const small = fakeModel("other", "summarizer", { maxTokens: 300 });
-  await promptSummaryAdapter.summarize(request(session, { model: small }));
-  await promptSummaryAdapter.summarize(request(session, { model: fakeModel("other", "summarizer", { maxTokens: 0 }) }));
-  assert.equal(session.completed[0].options.maxTokens, 300);
-  assert.equal(session.completed[1].options.maxTokens, 819, "a model that reports no output limit falls back to the share of the reserve");
+  await promptSummaryAdapter.summarize(request(session));
+  await promptSummaryAdapter.summarize(request(session));
+  assert.deepEqual(session.completed.map(({ options }) => "maxTokens" in options), [false, false]);
   assert.notEqual(session.completed[0].options.sessionId, session.completed[1].options.sessionId);
 });
 
@@ -141,13 +138,14 @@ test("a replacement summary that is cut off, empty, or calls a tool is refused w
   await refused(assistantResponse("", "stop", [{ type: "thinking", thinking: "hidden" }]), `${REPLACEMENT_REFUSAL} was empty`);
 });
 
-test("a replacement summary over the output limit is refused, and one at the limit is kept", async () => {
-  const fits = await promptSummaryAdapter.summarize(request(summarizer({ completions: [assistantResponse("a".repeat(MAX_REPLACEMENT_SUMMARY_CHARS - 200))] })));
-  assert.ok(fits.summary.length <= MAX_REPLACEMENT_SUMMARY_CHARS);
-  await assert.rejects(
-    promptSummaryAdapter.summarize(request(summarizer({ completions: [assistantResponse("a".repeat(MAX_REPLACEMENT_SUMMARY_CHARS + 1))] }))),
-    { message: `Compact replacement summary exceeds the ${MAX_REPLACEMENT_SUMMARY_CHARS}-character output limit` },
-  );
+// A complete summary is never refused for its length. A replacement prompt gets the same treatment as the plugin's own.
+test("a replacement prompt's reply over the ceiling is asked for once more, and only the plugin's own prompt has its paths marked", async () => {
+  const short = "## Read first\n- `notes/never-mentioned.md` decisions";
+  const session = summarizer({ completions: [assistantResponse("a".repeat(MAX_SUMMARY_CHARS + 1)), assistantResponse(short)] });
+  const result = await promptSummaryAdapter.summarize(request(session));
+  assert.equal(session.completed.length, 2);
+  assert.ok(result.summary.startsWith(`${short}\n\n<read-files>`), result.summary);
+  assert.equal(result.details.lengthNote, "The summary was shortened from 50,001 to 52 characters.");
 });
 
 test("a replacement request that cannot fit the model is refused before the model is called", async () => {
@@ -387,4 +385,13 @@ test("a recovery section a reply copied back is removed from both parts of a spl
   const { summary } = await summarizeWithPiPrompt(request(session, { event: split, summarizer: specified("other/summarizer") }));
   assert.match(summary, /the history[\s\S]*the turn/);
   assert.doesNotMatch(summary, /context-recovery|an earlier section/);
+});
+
+// File lists are added by code, so a reply made of nothing else holds no note.
+test("a reply that holds only file lists is empty, and a model with no output limit still gets the request", async () => {
+  const session = summarizer({ completions: [assistantResponse("<read-files>\nsrc/a.ts\n</read-files>")] });
+  await assert.rejects(promptSummaryAdapter.summarize(request(session)), { message: `${REPLACEMENT_REFUSAL} was empty` });
+  const unlimited = summarizer();
+  await promptSummaryAdapter.summarize(request(unlimited, { model: fakeModel("other", "summarizer", { maxTokens: 0 }) }));
+  assert.equal(unlimited.completed.length, 1);
 });

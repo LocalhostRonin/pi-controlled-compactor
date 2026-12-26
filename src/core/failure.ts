@@ -7,7 +7,6 @@ export type FailureReason =
   | "credit"
   | "cut"
   | "large"
-  | "too-long"
   | "unsaved"
   | "settings"
   | "settings-unblocked";
@@ -64,8 +63,6 @@ function headline(reason: FailureReason, model: NamedModel | undefined): string 
       return `${name}'s reply was cut off or empty`;
     case "large":
       return `this chat is too large for ${name}`;
-    case "too-long":
-      return `${name}'s summary was too long`;
     case "unsaved":
       return "the summary could not be saved";
     case "settings":

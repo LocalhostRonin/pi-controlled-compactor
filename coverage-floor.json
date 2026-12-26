@@ -1,8 +1,8 @@
 {
   "vitest": {
     "overall": {
-      "lines": { "uncovered": 19 },
-      "branches": { "uncovered": 38 },
+      "lines": { "uncovered": 13 },
+      "branches": { "uncovered": 32 },
       "functions": { "uncovered": 3 }
     },
     "files": {
@@ -29,6 +29,11 @@
       "src/core/failure.ts": {
         "lines": { "uncovered": 0 },
         "branches": { "uncovered": 0 },
+        "functions": { "uncovered": 0 }
+      },
+      "src/core/handover.ts": {
+        "lines": { "uncovered": 0 },
+        "branches": { "uncovered": 1 },
         "functions": { "uncovered": 0 }
       },
       "src/core/outcome.ts": {
@@ -97,8 +102,8 @@
         "functions": { "uncovered": 0 }
       },
       "src/pi/summary-adapter.ts": {
-        "lines": { "uncovered": 6 },
-        "branches": { "uncovered": 23 },
+        "lines": { "uncovered": 0 },
+        "branches": { "uncovered": 16 },
         "functions": { "uncovered": 0 }
       },
       "src/store/config-files.ts": {
@@ -137,6 +142,11 @@
         "functions": { "uncovered": 0 }
       },
       "src/core/failure.ts": {
+        "lines": { "uncovered": 0 },
+        "branches": { "uncovered": 0 },
+        "functions": { "uncovered": 0 }
+      },
+      "src/core/handover.ts": {
         "lines": { "uncovered": 0 },
         "branches": { "uncovered": 0 },
         "functions": { "uncovered": 0 }

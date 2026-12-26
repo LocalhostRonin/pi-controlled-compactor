@@ -15,7 +15,6 @@ export interface ControlledCompactorOptions {
 export function summarizerPortOf(context: ExtensionContext): SummarizerPort {
   return {
     thinkingLevel: () => context.thinkingLevel,
-    complete: (model, request, options) => context.modelRegistry.complete(model, request, options),
     streamSimple: (model, request, options) => context.modelRegistry.streamSimple(model, request, options),
   };
 }

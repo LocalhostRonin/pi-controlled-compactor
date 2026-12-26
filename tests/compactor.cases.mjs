@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { SESSION_PROFILE_ENTRY } from "../src/core/session-profile.ts";
 import { COMPACT_FAILURE_STATUS_KEY, COMPACT_STATUS_KEY } from "../src/core/status-labels.ts";
-import { CompactInputBudgetError, MAX_REPLACEMENT_SUMMARY_CHARS } from "../src/core/summary.ts";
+import { CompactInputBudgetError } from "../src/core/summary.ts";
 import registerWithPiAgentDir, { registerControlledCompactor } from "../src/pi/extension.ts";
 import { CONFIG_FILE_NAME } from "../src/store/config-files.ts";
 import { abortedSignal, assistantResponse, compactEvent, fakeModel, fakePi } from "./compaction-fakes.ts";
@@ -82,7 +82,6 @@ async function fixture(t, { mode = "tui", projectTrusted = true, hasUI = mode ==
     },
     modelRegistry: {
       find: (provider, id) => models.get(`${provider}/${id}`),
-      complete: async () => assistantResponse("registry completion"),
       streamSimple: () => ({ result: async () => assistantResponse("registry stream") }),
     },
     sessionManager: { getBranch: () => branch, getSessionId: () => "session-1", getSessionFile: () => join(root, "session-1.jsonl") },
@@ -314,7 +313,7 @@ test("a replacement prompt reaches the adapter with the chosen model, and the st
   assert.equal(request.event, event);
   assert.equal(request.model, fx.alternate);
   assert.deepEqual(request.summarizer, summarizer);
-  assert.deepEqual(Object.keys(request.session).sort(), ["complete", "streamSimple", "thinkingLevel"]);
+  assert.deepEqual(Object.keys(request.session).sort(), ["streamSimple", "thinkingLevel"]);
   await fx.saved(result);
   assert.deepEqual(fx.statuses.at(-1), [COMPACT_STATUS_KEY, undefined], "pi saving the result clears the status");
 
@@ -639,11 +638,11 @@ test("the extension's entry point reads the configuration from pi's agent direct
 
 const REPLACEMENT = sameModel({ prompt: "summarize {{conversation}}" });
 const OTHER = fakeModel("later", "model");
-const summaryOf = (text) => async (request) => ({
+const summaryOf = (text, details = {}) => async (request) => ({
   summary: text,
   firstKeptEntryId: request.event.preparation.firstKeptEntryId,
   tokensBefore: request.event.preparation.tokensBefore,
-  details: {},
+  details,
 });
 
 test("the notice and the failure name the model that was asked, even when the chat model changes during the compaction", async (t) => {
@@ -730,12 +729,15 @@ test("print and json stay silent even when a host has bound a UI to them", async
   }
 });
 
-test("a replacement summary that is too long once its recovery section is added is refused", async (t) => {
+// A complete summary is never refused for its length.
+test("the compactor saves a long summary with its recovery section whatever its length", async (t) => {
   const fx = await fixture(t, { mode: "rpc" });
   await writeUser(fx, { version: 2, default: REPLACEMENT });
-  fx.adapter.behavior = summaryOf("x".repeat(MAX_REPLACEMENT_SUMMARY_CHARS - 1));
-  assert.deepEqual(await fx.compactWith(), { cancel: true });
-  assert.deepEqual(fx.boxes.at(-1), switchModel(`${CHAT}'s summary was too long`));
+  const long = "x".repeat(60_000);
+  fx.adapter.behavior = summaryOf(long);
+  const result = await fx.compactWith();
+  assert.ok(result.compaction.summary.startsWith(`${long}\n\n<context-recovery>`));
+  assert.deepEqual(fx.boxes, []);
 });
 
 test("a failed idle compaction is reported once, without the provider's text", async (t) => {
@@ -751,4 +753,13 @@ test("a failed idle compaction is reported once, without the provider's text", a
   fx.context.compact.mock.calls[0].arguments[0].onError(new Error(error));
   assert.equal(fx.notified.filter(([, level]) => level !== "info").length, 1);
   assert.equal(JSON.stringify(fx.notified).includes("secret-token"), false);
+});
+
+// A shortened summary is saved, and the person is told.
+test("the line naming the writer says what happened to a long summary", async (t) => {
+  const fx = await fixture(t);
+  await writeUser(fx, { version: 2, default: REPLACEMENT });
+  fx.adapter.behavior = summaryOf("a note", { lengthNote: "The summary was shortened from 50,001 to 6 characters." });
+  await fx.saved(await fx.compactWith());
+  assert.deepEqual(fx.widgets.at(-1), ["pi-controlled-compactor", ["Compaction summary written by chat/chat-model. The summary was shortened from 50,001 to 6 characters."]]);
 });

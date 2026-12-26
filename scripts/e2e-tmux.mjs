@@ -215,9 +215,7 @@ const scenarios = {
     assert(compaction.fromHook === true, "configured compaction is the extension's result");
     assert(compaction.summary.includes("E2E-ALT-SUMMARY (summary) from e2e-summary/summary"), "summary comes from the alternate model");
     assert(compaction.details?.stages?.[0]?.provider === "e2e-summary", "details name the summarizer provider");
-    if (compaction.summary.includes("**Turn Context (split turn):**")) {
-      assert(compaction.summary.includes("[HISTORY]") && compaction.summary.includes("[TURN_PREFIX]"), "split-turn sections are labeled");
-    }
+    assert(compaction.details?.strategy === "handover-v1", "the plugin's own prompt wrote one handover note");
     await pi.waitForPane((pane) => !pane.includes("Manual compact (summary)"), "the status to clear");
     await pi.waitFor(() => pi.shows("Compaction summary written by e2e-summary/summary."), "the notice naming the writer");
     assert(compaction.summary.endsWith("Summary written by e2e-summary/summary.\n</context-recovery>"), "the summary ends with the writer's name");

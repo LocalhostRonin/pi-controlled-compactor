@@ -13,7 +13,7 @@ import type { Failure, FailureReason, NamedModel } from "../core/failure.ts";
 import { compactedUserMessages, recoverySection, stripRecoveryBlocks } from "../core/recovery.ts";
 import { compactStatusLabel } from "../core/status-labels.ts";
 import type { CompactStatusReason } from "../core/status-labels.ts";
-import { CompactInputBudgetError, hasPrompt, interceptsCompaction, MAX_REPLACEMENT_SUMMARY_CHARS, summarizerModel, SummaryRejected } from "../core/summary.ts";
+import { CompactInputBudgetError, hasPrompt, interceptsCompaction, summarizerModel, SummaryRejected } from "../core/summary.ts";
 import type { ConfiguredSummarizer } from "../core/summary.ts";
 import { loadConfig, updateUserIdleDefault } from "../store/config-files.ts";
 import { createCompactFailures } from "./compact-failure.ts";
@@ -98,7 +98,7 @@ function chooseModel(summarizer: ConfiguredSummarizer, session: SessionPort): Mo
 
 function validateResult(
   event: SessionBeforeCompactEvent,
-  result: Awaited<ReturnType<typeof summarizeWithPiPrompt>>,
+  result: CompactionResult,
 ): void {
   if (!stripRecoveryBlocks(result.summary).trim()) throw new SummaryRejected("Compact summary was empty", "the reply was empty", "cut");
   if (result.firstKeptEntryId !== event.preparation.firstKeptEntryId) {
@@ -168,9 +168,9 @@ async function chatModelSummarizer(session: SessionPort, agentDir: string): Prom
   const plain: ConfiguredSummarizer = { mode: "same-model" };
   try {
     const resolved = await effectiveSummarizer(session, agentDir);
-    if (resolved.mode === "native") return { summarizer: plain, listed: undefined };
+    if (!interceptsCompaction(resolved)) return { summarizer: plain, listed: undefined };
     return {
-      summarizer: resolved.prompt === undefined ? plain : { ...plain, prompt: resolved.prompt },
+      summarizer: { ...plain, prompt: resolved.prompt, thinkingLevel: resolved.thinkingLevel },
       listed: resolved.mode === "specified" ? summaryModelOf(resolved, session) : undefined,
     };
   } catch {
@@ -203,12 +203,13 @@ async function runConfiguredSummary(
   session: SessionPort,
   summarizer: ConfiguredSummarizer,
   adapter: CompactSummaryAdapter,
+  piPrompt: boolean,
 ): Promise<CompactionResult> {
   const model = chooseModel(summarizer, session);
   const request = { event: withoutOldRecovery(event), session: session.summarizer, model };
-  const result = hasPrompt(summarizer)
-    ? await adapter.summarize({ ...request, summarizer })
-    : await summarizeWithPiPrompt({ ...request, summarizer });
+  const result = piPrompt
+    ? await summarizeWithPiPrompt({ ...request, summarizer })
+    : await adapter.summarize({ ...request, summarizer });
   validateResult(event, result);
   const writer = nameOf(model);
   const recovery = recoverySection({
@@ -217,9 +218,6 @@ async function runConfiguredSummary(
     writer,
   });
   const summary = `${stripRecoveryBlocks(result.summary)}\n\n${recovery}`;
-  if (hasPrompt(summarizer) && summary.length > MAX_REPLACEMENT_SUMMARY_CHARS) {
-    throw new SummaryRejected("Compact replacement summary exceeds the output limit", "the summary was over the length limit", "too-long");
-  }
   return {
     ...result,
     summary,
@@ -354,9 +352,10 @@ export function createCompactor({ agentDir, adapter, idle }: CompactorOptions): 
     session: SessionPort,
     summarizer: ConfiguredSummarizer,
     trigger: CompactStatusReason,
+    piPrompt = false,
   ): Promise<CompactionResult> => {
     status.begin(session, compactStatusLabel(trigger, summarizerStatusDetail(session, summarizer)));
-    return runConfiguredSummary(event, session, summarizer, adapter);
+    return runConfiguredSummary(event, session, summarizer, adapter, piPrompt);
   };
   const refuseStaleRequest = (
     event: SessionBeforeCompactEvent,
@@ -387,7 +386,8 @@ export function createCompactor({ agentDir, adapter, idle }: CompactorOptions): 
   const compactWithChatModel = async (event: SessionBeforeCompactEvent, session: SessionPort): Promise<BeforeCompactDecision> => {
     const { summarizer, listed } = await chatModelSummarizer(session, agentDir);
     try {
-      const compaction = await summarize(event, session, summarizer, "manual");
+      const noSummaryModelSet = listed === undefined && !hasPrompt(summarizer);
+      const compaction = await summarize(event, session, summarizer, "manual", noSummaryModelSet);
       const writer = session.chatModel();
       written = { failed: writer, listed: listed ?? writer };
       return { compaction };

@@ -99,7 +99,6 @@ test("actual AgentSession.compact routes model-only summaries to a fake alternat
     ]);
     harness.summarizerProvider.setResponses([
       () => fauxAssistantMessage("ALTERNATE_PROVIDER_HISTORY_SUMMARY"),
-      () => fauxAssistantMessage("ALTERNATE_PROVIDER_SPLIT_PREFIX_SUMMARY"),
     ]);
     const originalModel = harness.session.model;
 
@@ -110,16 +109,12 @@ test("actual AgentSession.compact routes model-only summaries to a fake alternat
     assert.equal(before[0]?.reason, "manual");
     assert.equal(before[0]?.customInstructions, "keep the manual compact focus");
     assert.equal(result.summary.includes("ALTERNATE_PROVIDER_HISTORY_SUMMARY"), true);
-    assert.equal(result.summary.includes("ALTERNATE_PROVIDER_SPLIT_PREFIX_SUMMARY"), true);
-    assert.match(result.summary, /\[HISTORY\].*before the split turn/);
-    assert.match(result.summary, /\[TURN_PREFIX\].*earlier part of the split turn/);
-    assert.match(result.summary, /not section order alone/);
     assert.equal(visibleText(rebuilt.find((message) => message.role === "compactionSummary")), result.summary);
     assert.equal(entry?.fromHook, true);
     assert.equal(result.firstKeptEntryId, before[0]?.preparation.firstKeptEntryId);
     assert.equal(harness.session.model, originalModel);
     assert.equal(harness.provider.state.callCount, 0, "native chat provider must not receive summary request");
-    assert.equal(harness.summarizerProvider.state.callCount, 2);
+    assert.equal(harness.summarizerProvider.state.callCount, 1);
     assert.equal(completed.at(-1)?.fromExtension, true);
     assert.ok(rebuilt.some((message) => visibleText(message).includes("RETAINED_TAIL_ASSISTANT_FACT_")));
     assert.ok(harness.sessionManager.getEntries().some((entry) => entry.type === "message" && entry.id === ids[0]));
@@ -128,23 +123,36 @@ test("actual AgentSession.compact routes model-only summaries to a fake alternat
   }
 });
 
-test("two consecutive model-only split compactions keep source labels in Pi's visible checkpoint", async () => {
+test("two consecutive one-time split compactions with no summary model keep source labels in Pi's visible checkpoint", async () => {
   const before: SessionBeforeCompactEvent[] = [];
+  let settle: (event: SessionCompactEvent) => void = () => undefined;
   const harness = await createOfflineCompactionHarness({
     keepRecentTokens: 8,
-    createExtensions: (paths) => registerCompactAndObserver(paths, { beforeCompact: (event) => before.push(event) }),
+    createExtensions: (paths) => registerCompactAndObserver(paths, {
+      beforeCompact: (event) => before.push(event),
+      compact: (event) => settle(event),
+    }),
   });
   try {
-    await writeProfile(harness.cwd, { version: 2, default: specified() });
+    const compactOnce = async () => {
+      const saved = new Promise<SessionCompactEvent>((resolve) => { settle = resolve; });
+      const command = harness.session.extensionRunner.getCommand("compact-once");
+      assert.ok(command);
+      await command.handler("", harness.session.extensionRunner.createCommandContext());
+      const { compactionEntry } = await saved;
+      // Pi reports the save before the session is idle again, and a busy session refuses the next one-time run.
+      await harness.session.waitForIdle();
+      return compactionEntry;
+    };
     appendConversation(harness, [
       { user: "FIRST_OLD_TASK_".repeat(3), assistant: "FIRST_STATUS_PENDING_".repeat(3) },
       { user: "FIRST_RETAINED_REQUEST_".repeat(3), assistant: "FIRST_RETAINED_FACT_".repeat(3) },
     ]);
-    harness.summarizerProvider.setResponses([
+    harness.provider.setResponses([
       () => fauxAssistantMessage("## Goal\nPreserve the task\n\n### In Progress\n- [ ] Run tests"),
       () => fauxAssistantMessage("## Progress So Far\n- Tests passed"),
     ]);
-    const first = await harness.session.compact();
+    const first = await compactOnce();
     assert.equal(before[0]?.preparation.isSplitTurn, true);
     assert.match(first.summary, /\[HISTORY\]/);
     assert.match(first.summary, /\[TURN_PREFIX\]/);
@@ -153,11 +161,11 @@ test("two consecutive model-only split compactions keep source labels in Pi's vi
       { user: "SECOND_OLD_TASK_".repeat(3), assistant: "SECOND_STATUS_PENDING_".repeat(3) },
       { user: "SECOND_RETAINED_REQUEST_".repeat(3), assistant: "SECOND_RETAINED_FACT_".repeat(3) },
     ]);
-    harness.summarizerProvider.setResponses([
+    harness.provider.setResponses([
       () => fauxAssistantMessage("## Goal\nPreserve the new task\n\n### In Progress\n- [ ] Review status"),
       () => fauxAssistantMessage("## Progress So Far\n- Status reviewed"),
     ]);
-    const second = await harness.session.compact();
+    const second = await compactOnce();
     const entry = getCompactionEntries(harness).at(-1);
     const projected = harness.sessionManager.buildSessionContext().messages;
     assert.equal(before[1]?.preparation.isSplitTurn, true);
@@ -168,8 +176,8 @@ test("two consecutive model-only split compactions keep source labels in Pi's vi
     assert.equal(entry?.summary, second.summary);
     assert.equal(visibleText(projected.find((message) => message.role === "compactionSummary")), second.summary);
     assert.ok(projected.some((message) => visibleText(message).includes("SECOND_RETAINED_FACT_")));
-    assert.equal(harness.provider.state.callCount, 0);
-    assert.equal(harness.summarizerProvider.state.callCount, 4);
+    assert.equal(harness.provider.state.callCount, 4);
+    assert.equal(harness.summarizerProvider.state.callCount, 0);
   } finally {
     await harness.close();
   }
@@ -193,18 +201,13 @@ test("a compact profile thinkingLevel reaches the fake alternate summarizer whil
         observedReasoning.push(options?.reasoning);
         return fauxAssistantMessage("HIGH_THINKING_HISTORY_SUMMARY");
       },
-      (_context, options) => {
-        observedReasoning.push(options?.reasoning);
-        return fauxAssistantMessage("HIGH_THINKING_SPLIT_PREFIX_SUMMARY");
-      },
     ]);
     assert.equal(harness.session.thinkingLevel, "off", "chat session thinking must start off");
 
     const result = await harness.session.compact();
 
     assert.match(result.summary, /HIGH_THINKING_HISTORY_SUMMARY/);
-    assert.match(result.summary, /HIGH_THINKING_SPLIT_PREFIX_SUMMARY/);
-    assert.deepEqual(observedReasoning, ["high", "high"], "history and split-prefix summarizer requests both carry reasoning=high");
+    assert.deepEqual(observedReasoning, ["high"], "the summarizer request carries reasoning=high");
     assert.equal(harness.session.thinkingLevel, "off", "compact-only thinking must not alter the chat session thinking level");
     assert.equal(harness.provider.state.callCount, 0, "native chat provider must not receive the compact summary request");
   } finally {

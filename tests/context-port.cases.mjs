@@ -19,7 +19,7 @@ const IDLE_MINUTES = 1;
 const EVERY_HANDLER = ["session_before_compact", "session_compact", "session_compact_failed", "session_shutdown", "agent_end", "agent_start", "input", "agent_settled", "model_select"];
 
 const SESSION_MEMBERS = ["chatModel", "choose", "customEntries", "cwd", "findModel", "getContextUsage", "hasPendingMessages", "hasUI", "isIdle", "isProjectTrusted", "mode", "model", "notify", "sessionId", "setStatus", "setWidget", "summarizer", "transcriptPath"];
-const SUMMARIZER_MEMBERS = ["complete", "streamSimple", "thinkingLevel"];
+const SUMMARIZER_MEMBERS = ["streamSimple", "thinkingLevel"];
 
 const CHAT_MODEL = { provider: "chat", id: "chat-model", contextWindow: 32768, maxTokens: 4096, reasoning: false };
 
@@ -41,7 +41,6 @@ function fakeContext() {
     },
     modelRegistry: {
       find: () => CHAT_MODEL,
-      complete: async () => ({}),
       streamSimple: () => ({}),
     },
     sessionManager: { getBranch: () => [{ type: "custom", customType: "other" }, { type: "message" }], getSessionId: () => "session-1", getSessionFile: () => "/sessions/session-1.jsonl" },

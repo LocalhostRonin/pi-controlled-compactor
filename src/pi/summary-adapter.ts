@@ -14,23 +14,23 @@ import {
   findSingleSplitBoundary,
   formatFileOperations,
   MAX_FILE_TAG_CHARS,
-  MAX_REPLACEMENT_SUMMARY_CHARS,
   renderPrompt,
   REPLACEMENT_SYSTEM_PROMPT,
   RETENTION_INSTRUCTIONS,
   SPLIT_TURN_MARKER,
+  stripFileTags,
   SummaryRejected,
 } from "../core/summary.ts";
+import { HANDOVER_PROMPT, HANDOVER_SYSTEM_PROMPT, lengthNote, markUnseenPaths, MAX_SUMMARY_CHARS, shortenPrompt } from "../core/handover.ts";
 import { stripRecoveryBlocks } from "../core/recovery.ts";
 import { reasonFromReply } from "../core/failure.ts";
-import type { ConfiguredSummarizer, PromptSummarizer } from "../core/summary.ts";
+import type { ConfiguredSummarizer } from "../core/summary.ts";
 import { readContextWindow } from "./model-window.ts";
 
-type CompactResponse = Awaited<ReturnType<ModelRegistry["complete"]>>;
+type CompactResponse = Awaited<ReturnType<ReturnType<ModelRegistry["streamSimple"]>["result"]>>;
 
 export interface SummarizerPort {
   thinkingLevel(): ConfigThinkingLevel | undefined;
-  complete: ModelRegistry["complete"];
   streamSimple: ModelRegistry["streamSimple"];
 }
 
@@ -41,12 +41,8 @@ export interface CustomSummaryRequest {
   summarizer: ConfiguredSummarizer;
 }
 
-export interface PromptSummaryRequest extends CustomSummaryRequest {
-  summarizer: PromptSummarizer;
-}
-
 export interface CompactSummaryAdapter {
-  summarize(request: PromptSummaryRequest): Promise<CompactionResult>;
+  summarize(request: CustomSummaryRequest): Promise<CompactionResult>;
 }
 
 function compactReasoningLevel(summarizer: ConfiguredSummarizer, session: SummarizerPort): ThinkingLevel | undefined {
@@ -210,68 +206,105 @@ export async function summarizeWithPiPrompt(request: CustomSummaryRequest): Prom
   };
 }
 
+interface Reply {
+  text: string;
+  usage: CompactResponse["usage"];
+}
+
+async function ask(request: CustomSummaryRequest, systemPrompt: string, text: string, label: string): Promise<Reply> {
+  const { event, session, model, summarizer } = request;
+  const reasoningLevel = compactReasoningLevel(summarizer, session);
+  event.signal.throwIfAborted();
+  const response = await session.streamSimple(
+    model,
+    { systemPrompt, messages: [{ role: "user", content: [{ type: "text", text }], timestamp: Date.now() }] },
+    {
+      signal: event.signal,
+      cacheRetention: "none",
+      sessionId: uuidv7(),
+      ...(model.reasoning && reasoningLevel ? { reasoning: reasoningLevel } : {}),
+    },
+  ).result();
+  event.signal.throwIfAborted();
+  const reply = stripFileTags(assertFinalResponse(response, label));
+  if (!reply) throw new SummaryRejected(`Compact ${label} summary was empty`, "the reply was empty", "cut");
+  return { text: reply, usage: response.usage };
+}
+
+async function shorterReply(request: CustomSummaryRequest, systemPrompt: string, draft: string): Promise<Reply | undefined> {
+  try {
+    return await ask(request, systemPrompt, shortenPrompt(draft), "shortening");
+  } catch {
+    request.event.signal.throwIfAborted();
+    return undefined;
+  }
+}
+
+function addUsage(first: Reply["usage"], second: Reply["usage"]): Reply["usage"] {
+  return {
+    input: first.input + second.input,
+    output: first.output + second.output,
+    cacheRead: first.cacheRead + second.cacheRead,
+    cacheWrite: first.cacheWrite + second.cacheWrite,
+    totalTokens: first.totalTokens + second.totalTokens,
+    cost: {
+      input: first.cost.input + second.cost.input,
+      output: first.cost.output + second.cost.output,
+      cacheRead: first.cost.cacheRead + second.cost.cacheRead,
+      cacheWrite: first.cost.cacheWrite + second.cost.cacheWrite,
+      total: first.cost.total + second.cost.total,
+    },
+  };
+}
+
+function assertPromptBudget(request: CustomSummaryRequest, systemPrompt: string, prompt: string): void {
+  const { model } = request;
+  const replyReserve = Math.min(
+    Math.floor(0.8 * request.event.preparation.settings.reserveTokens),
+    model.maxTokens > 0 ? model.maxTokens : Number.POSITIVE_INFINITY,
+  );
+  if (replyReserve <= 0) throw new CompactInputBudgetError("Compact replacement prompt has no output-token budget");
+  const reading = readContextWindow(model);
+  if (reading.kind === "unknown") throw new CompactInputBudgetError("Compact replacement prompt model has an invalid context window");
+  const maxInputChars = Math.max(0, (ContextWindow.tokensOf(reading.window) - replyReserve) * 3 - systemPrompt.length);
+  if (prompt.length > maxInputChars) {
+    throw new CompactInputBudgetError(`Compact replacement request is ${prompt.length} characters; model input budget is ${maxInputChars}`);
+  }
+}
+
 export const promptSummaryAdapter: CompactSummaryAdapter = {
   async summarize(request) {
-    const { event, session, model, summarizer } = request;
+    const { event, model, summarizer } = request;
     const prep = event.preparation;
-    const conversation = serializeConversation(convertToLlm(prep.messagesToSummarize));
-    const turnPrefix = serializeConversation(convertToLlm(prep.turnPrefixMessages));
-    const prompt = renderPrompt(summarizer.prompt, {
-      conversation,
-      previousSummary: prep.previousSummary ?? "",
-      turnPrefix,
+    const custom = summarizer.prompt;
+    const systemPrompt = custom === undefined ? HANDOVER_SYSTEM_PROMPT : REPLACEMENT_SYSTEM_PROMPT;
+    const prompt = renderPrompt(custom ?? HANDOVER_PROMPT, {
+      conversation: serializeConversation(convertToLlm(prep.messagesToSummarize)),
+      previousSummary: stripFileTags(prep.previousSummary ?? ""),
+      turnPrefix: serializeConversation(convertToLlm(prep.turnPrefixMessages)),
       customInstructions: event.customInstructions ?? "",
     });
     event.signal.throwIfAborted();
     const files = compactFiles(request);
     const fileTags = formatFileOperations(files.readFiles, files.modifiedFiles, MAX_FILE_TAG_CHARS);
+    assertPromptBudget(request, systemPrompt, prompt);
 
-    const maxTokens = Math.min(
-      Math.floor(0.8 * prep.settings.reserveTokens),
-      model.maxTokens > 0 ? model.maxTokens : Number.POSITIVE_INFINITY,
-    );
-    if (maxTokens <= 0) throw new CompactInputBudgetError("Compact replacement prompt has no output-token budget");
-    const reading = readContextWindow(model);
-    if (reading.kind === "unknown") throw new CompactInputBudgetError("Compact replacement prompt model has an invalid context window");
-    const maxInputChars = Math.max(0, (ContextWindow.tokensOf(reading.window) - maxTokens) * 3 - REPLACEMENT_SYSTEM_PROMPT.length);
-    if (prompt.length > maxInputChars) {
-      throw new CompactInputBudgetError(`Compact replacement request is ${prompt.length} characters; model input budget is ${maxInputChars}`);
-    }
-    const reasoningLevel = compactReasoningLevel(summarizer, session);
-
-    const response = await session.complete(
-      model,
-      {
-        systemPrompt: REPLACEMENT_SYSTEM_PROMPT,
-        messages: [{ role: "user", content: [{ type: "text", text: prompt }], timestamp: Date.now() }],
-      },
-      {
-        maxTokens,
-        signal: event.signal,
-        cacheRetention: "none",
-        sessionId: uuidv7(),
-        ...(model.reasoning && reasoningLevel ? { reasoning: reasoningLevel } : {}),
-      },
-    );
-    event.signal.throwIfAborted();
-    const summary = assertFinalResponse(response, "replacement-prompt");
-    const visibleSummary = appendFileTags(summary, fileTags);
-    if (visibleSummary.length > MAX_REPLACEMENT_SUMMARY_CHARS) {
-      throw new SummaryRejected(
-        `Compact replacement summary exceeds the ${MAX_REPLACEMENT_SUMMARY_CHARS}-character output limit`,
-        "the summary was over the length limit",
-        "too-long",
-      );
-    }
+    const label = custom === undefined ? "handover" : "replacement-prompt";
+    const draft = await ask(request, systemPrompt, prompt, label);
+    const tooLong = draft.text.length > MAX_SUMMARY_CHARS;
+    const shorter = tooLong ? await shorterReply(request, systemPrompt, draft.text) : undefined;
+    const saved = shorter !== undefined && shorter.text.length < draft.text.length ? shorter.text : draft.text;
+    const stage = (name: string, reply: Reply) => ({ label: name, provider: model.provider, model: model.id, usage: reply.usage });
 
     return {
-      summary: visibleSummary,
+      summary: appendFileTags(custom === undefined ? markUnseenPaths(saved, prompt) : saved, fileTags),
       firstKeptEntryId: prep.firstKeptEntryId,
       tokensBefore: prep.tokensBefore,
-      usage: response.usage,
+      usage: shorter === undefined ? draft.usage : addUsage(draft.usage, shorter.usage),
       details: {
-        strategy: "replacement-prompt-v1",
-        stages: [{ label: "whole-summary", provider: model.provider, model: model.id, usage: response.usage }],
+        strategy: `${label}-v1`,
+        stages: [stage("whole-summary", draft), ...(shorter === undefined ? [] : [stage("shortening", shorter)])],
+        ...(tooLong ? { lengthNote: lengthNote(draft.text.length, saved.length) } : {}),
         ...files,
       },
     };

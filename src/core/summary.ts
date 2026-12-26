@@ -3,9 +3,7 @@ import type { FailureReason } from "./failure.ts";
 
 export type ConfiguredSummarizer = Extract<Summarizer, { mode: "same-model" | "specified" }>;
 
-export type PromptSummarizer = ConfiguredSummarizer & { prompt: string };
-
-export function hasPrompt(summarizer: ConfiguredSummarizer): summarizer is PromptSummarizer {
+export function hasPrompt(summarizer: ConfiguredSummarizer): boolean {
   return Boolean(summarizer.prompt);
 }
 
@@ -39,8 +37,7 @@ export class SummaryRejected extends Error {
 export const RETENTION_INSTRUCTIONS =
   "Keep the user's goals, constraints and permissions; verified facts and how they were verified; exact file paths, symbols and error messages; open items and next steps; and every context-evidence:<sha256> reference, copied verbatim with the claim it supports. Do not copy a <context-recovery> block: it is rebuilt after every compaction.";
 
-export const MAX_REPLACEMENT_SUMMARY_CHARS = 32_000;
-export const MAX_FILE_TAG_CHARS = Math.floor(MAX_REPLACEMENT_SUMMARY_CHARS / 4);
+export const MAX_FILE_TAG_CHARS = 8_000;
 export const SUMMARY_SYSTEM_PROMPT =
   "You are a compaction summarizer. Write a concise, accurate summary of the supplied conversation that lets the assistant continue the user's work. Do not answer the conversation or continue it; output only the summary.";
 export const REPLACEMENT_SYSTEM_PROMPT = `${SUMMARY_SYSTEM_PROMPT}\n\n${RETENTION_INSTRUCTIONS}`;
@@ -77,6 +74,13 @@ export function renderPrompt(
     rendered += `\n\n<manual-compact-instructions>\n${values.customInstructions}\n</manual-compact-instructions>`;
   }
   return rendered;
+}
+
+const FILE_TAGS = /\n*^<(read-files|modified-files)>[ \t]*$[\s\S]*?^<\/\1>[ \t]*$/gm;
+
+export function stripFileTags(text: string): string {
+  const stripped = text.replace(FILE_TAGS, "");
+  return stripped === text ? text : stripped.trim();
 }
 
 export function appendFileTags(summary: string, fileTags: string): string {

@@ -6,6 +6,22 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- **New default summary for everyone who sets a summary model.** A summarizer without `prompt` now gets the plugin's
+  own handover prompt in place of Pi's: a new short note (memory files to read first, goal and your rules, where
+  things stand, next steps), not a longer copy of the previous summary. With no configuration, or with `native`, Pi
+  compacts as before. See [Model only](README.md#model-only).
+- A summary over 50,000 characters is sent back to the same model once to be shortened, and the writer line says so.
+  A complete summary is no longer refused for its length, including a replacement prompt's over 32,000 characters.
+- The summary request no longer caps the reply at 80% of Pi's `reserveTokens`; the model's own output limit applies.
+- The previous summary's file lists are no longer sent back to the model, so each list appears once.
+
+### Added
+- Paths the handover note lists under "Read first" that appear nowhere in what was sent are marked as not found.
+
+### Fixed
+- `thinkingLevel` now reaches the request of a replacement `prompt`.
+
 ## [0.1.2] - 2026-12-25
 
 ### Added

@@ -45,11 +45,6 @@ export function assistantResponse(text: string, stopReason: string = "stop", con
   };
 }
 
-/** The shape of pi's reply stream: the events the silence watch listens to, then the finished reply. */
-export function replyStream<Reply>(result: () => Promise<Reply>, events: () => AsyncIterable<{ type: string }> = async function* () {}) {
-  return { [Symbol.asyncIterator]: () => events()[Symbol.asyncIterator](), result };
-}
-
 export function preparation(overrides: Record<string, unknown> = {}) {
   return {
     firstKeptEntryId: "keep-1",

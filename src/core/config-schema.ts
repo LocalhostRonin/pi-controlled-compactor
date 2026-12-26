@@ -29,7 +29,6 @@ const summarizerOptions = {
   thinkingLevel: Type.Optional(Type.Enum(THINKING_LEVELS)),
   prompt: Type.Optional(Type.String({ pattern: PATTERNS.prompt })),
   summaryRetries: Type.Optional(Type.Integer({ minimum: 0 })),
-  silenceTimeoutSeconds: Type.Optional(Type.Integer({ minimum: 1, maximum: 86_400 })),
   failurePolicy: Type.Optional(Type.Enum(FAILURE_POLICIES)),
 };
 
@@ -99,6 +98,5 @@ export type ProjectConfigFile = Static<typeof ProjectConfigFileSchema>;
 
 export const DEFAULT_SETTINGS = {
   summarizer: { mode: "native" },
-  attempts: { summaryRetries: 2, silenceTimeoutSeconds: 120 },
   idle: { enabled: false, enabledOnceConfigured: true, afterIdleMinutes: 60, minContextTokens: 50_000 },
 } as const;

@@ -18,8 +18,6 @@ current chat model and its built-in prompt. That is a good default, but sometime
 
 - **A different summarizer.** Chat with a strong, expensive model and compact with a fast, cheap one, or use a model
   with a bigger context window for the summary.
-- **Fallbacks.** List several models; when one cannot write the summary, the next one does
-  ([Fallback order](#fallback-order)). Each one asked receives the history being compacted.
 - **Your own prompt.** Keep the details your work depends on, in the shape you want.
 - **Cold-cache compaction.** Provider prompt caches expire while you are away. The next message then resends the
   whole context at the uncached price, which for a long session on a frontier model can cost a lot per turn.
@@ -121,7 +119,7 @@ Then, to stop paying for a cold cache after a break, run:
 From now on, a session left idle for 60 minutes is compacted before you come back (see
 [Idle compaction](#idle-compaction)).
 
-> **Privacy.** A configured summarizer, and each fallback you list after it, receives the history being compacted, including tool calls and tool output,
+> **Privacy.** A configured summarizer receives the history being compacted, including tool calls and tool output,
 > from the session. If you choose a different provider from your chat provider, that data goes to it. Configure only
 > providers you trust with that data.
 
@@ -180,13 +178,11 @@ A `summarizer` has a `mode` and, depending on it, more fields:
 
 | Field | Meaning |
 |---|---|
-| `mode` | `native`: Pi compacts, as it does with no configuration. `same-model`: the current chat model writes the summary. `specified`: a model named in `models` writes it. |
-| `models` | `specified` only, required: `provider/modelId` strings, asked in this order (see [Fallback order](#fallback-order)). |
+| `mode` | `native`: Pi compacts, as it does with no configuration. `same-model`: the current chat model writes the summary. `specified`: the model named in `models` writes it. |
+| `models` | `specified` only, required: `provider/modelId` strings. The first one is used. |
 | `prompt` | Replace the plugin's handover prompt (see [Replacement prompt](#replacement-prompt)). |
 | `thinkingLevel` | Summarizer reasoning level: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. Compaction only. |
 | `failurePolicy` | `fail` (default) or `native`. See [Failures](#failures). |
-| `summaryRetries` | How many more times a failed model is asked before the next one: 0 or more, default 2. Some failures are never retried (see [Fallback order](#fallback-order)). |
-| `silenceTimeoutSeconds` | How long a model may send nothing before it counts as hanging: 1 to 86400, default 120. |
 
 A `same-model` summarizer with no `prompt` does not intercept compaction: Pi compacts as usual, so a
 `thinkingLevel` or `failurePolicy` on its own changes nothing. It only adjusts a summarizer that runs.
@@ -194,38 +190,6 @@ A `same-model` summarizer with no `prompt` does not intercept compaction: Pi com
 The file also accepts a `sessions` table in the user file. Each entry has one key, `overrides`, which applies to that
 session for `summarizer` and `idle`, at position 2 of the [precedence](#precedence) below. Any key the file does not
 define is refused, and the message names it.
-
-### Fallback order
-
-```json
-{
-  "version": 2,
-  "default": {
-    "summarizer": {
-      "mode": "specified",
-      "models": ["claude-bridge/claude-haiku-5-5", "openai/gpt-6-luna"]
-    }
-  }
-}
-```
-
-The names above are an example: the extension ships with no model names, and asks only the models you list, in the
-order you list them. Each model asked receives the history being compacted, and each try sends it again, so list only
-providers you trust with that data and expect each try to count against that provider's bill or limits.
-
-- A model that is not answering, answers with an error, or whose reply is cut off is asked again, `summaryRetries`
-  times, one second apart. Then the next model is asked.
-- A model that hits a usage limit, a short rate limit included, or is out of credit is not asked again: the next model
-  is asked at once.
-- A complete summary is never refused for its length, and its length never moves on to the next model: a long one is
-  shortened by the model that wrote it (see [Model only](#model-only)).
-- A model that is not in your model list or has no sign-in, or for which the chat is too large, is passed over at once.
-- A model that sends nothing for `silenceTimeoutSeconds` is passed over without a retry. The clock starts again with
-  everything the model sends, so a long summary that keeps arriving is never cut off, and total time is not limited.
-  Pi's own `httpIdleTimeoutMs` setting (5 minutes by default) can end a silent request sooner than a longer value here.
-- Escape stops the current request and starts no other.
-- Only a complete summary is stored. The line after a compaction names the model that wrote it and why each earlier
-  one was skipped.
 
 ### Precedence
 
@@ -284,8 +248,7 @@ The file lists of the previous summary are not sent back to the model. The curre
 `<read-files>` and `<modified-files>` tags, each summary's lists shortened to at most 8,000 characters.
 
 A note over 50,000 characters is sent back to the same model once, with a request to halve it. The shorter complete
-note is saved. If that attempt fails, sends nothing for `silenceTimeoutSeconds` or comes back no shorter, the first one
-is saved whole. No other model is asked. Either way the line
+note is saved. If that attempt fails or comes back no shorter, the first one is saved whole. Either way the line
 naming the writer says so. A complete summary is never refused for its length.
 
 The reply is limited by the model's own output limit and context window. `thinkingLevel` is sent with the request.
@@ -293,7 +256,7 @@ The reply is limited by the model's own output limit and context window. `thinki
 ### Replacement prompt
 
 `prompt` replaces the plugin's handover prompt in that request. A `same-model` summarizer with a
-`prompt` sends it to the current chat model; a `specified` one sends it to the listed models in turn. Placeholders:
+`prompt` sends it to the current chat model; a `specified` one sends it to the named model. Placeholders:
 
 | Placeholder | Value |
 |---|---|
@@ -407,9 +370,6 @@ of context. One idle period compacts at most once. Print and JSON runs never sch
 A configured compaction is rejected when the summarizer returns no text, stops because of a length limit, errors,
 is aborted or tries to call a tool. A partial summary is never stored.
 
-With several models listed, the next one is asked first (see [Fallback order](#fallback-order)); what follows happens
-when none of them could write the summary.
-
 With the default `failurePolicy: "fail"`, compaction is canceled and the chat is unchanged. Pi does not silently fall
 back to its native summarizer, because that would send your history to a model you did not choose for compaction.
 Pi reports this cancellation as `aborted` in `session_compact_failed`.
@@ -427,26 +387,11 @@ Your chat is unchanged. Compacting once with gpt-6-astra changes no setting.
   Not now
 ```
 
-With several models listed, the box names each one's reason:
-
-```
-Not compacted: none of your 2 summary models could write it
-gemini-3.8-flash is not answering. gpt-6-mini has no sign-in.
-Your chat is unchanged. Compacting once with gpt-6-astra changes no setting.
-
-  Try all 2 again
-  Compact once with gpt-6-astra, this chat's own model
-  Not now
-```
-
-When the box does not already give each listed model's reason, a line such as `Try all asks: A, B.` names the models
-the choice will ask.
-
 Until a compaction succeeds, a note above the input and a footer line stay in the chat. The footer line reads
 `Not compacted: type /compact-once`. When the model that failed is the chat's own, it reads
 `Not compacted: switch chat model`, and when the summary could not be saved, `Not compacted: type /compact`.
 
-The reason is one of a fixed set: the model is not answering, sent nothing in time, answered with an error, is not in your model list, has
+The reason is one of a fixed set: the model is not answering, answered with an error, is not in your model list, has
 no sign-in, hit its usage limit or is out of credit; its reply was cut off or empty; the chat is too large for it; the summary could not be saved; or the compactor settings are invalid, or no longer block a
 retry. The plugin's own messages never contain provider text.
 When the model that failed is the chat's own, there is no one-time choice: switch this chat's model, then type
@@ -457,8 +402,8 @@ box shown again can offer only Not now.
 ### `/compact-once`
 
 Compacts this chat once with its own model, whether or not anything failed. It changes no setting and no profile
-choice, and Pi saves the summary like any other compaction. The next compaction asks your listed models again. With
-a summary model or a `prompt` configured, the chat model gets the same request a listed model would, with the same
+choice, and Pi saves the summary like any other compaction. The next compaction asks the model you listed first. With
+a summary model or a `prompt` configured, the chat model gets the same request that model would, with the same
 `thinkingLevel`. With neither, it
 writes the summary with Pi's own prompt. When Pi splits a turn there, the extension adds a `[HISTORY]` and a
 `[TURN_PREFIX]` label to Pi's separator, saying where each part came from. If the plugin's size check finds the chat too large for that request,
@@ -476,7 +421,7 @@ and footer line stay.
 ### Other cases
 
 - **`failurePolicy: "native"`.** Pi runs its native compaction instead, and the line after it says that Pi wrote the
-  summary and why. It does so only after every listed model has failed. A real cancellation (Escape) never falls back.
+  summary and why. A real cancellation (Escape) never falls back.
 - **Invalid configuration** cancels compaction. A notice names the file and, where possible, the line and
   column or the field, never its contents. A file with many errors shows the first five and how many more there are.
   A file without `"version": 2` was written for an earlier release: it is refused, nothing is migrated, and the notice
@@ -488,9 +433,9 @@ and footer line stay.
 The note and footer line are not saved in the session, so restarting Pi drops them. A host that keeps them across an
 extension reload shows them until the next compaction succeeds. JSON and print runs show no box, note or notice.
 
-The handover prompt and a replacement prompt are not split into parts. If the history does not fit a model's
-context window, that model is passed over before any request. List a model with a large enough window, or set
-`failurePolicy: "native"`.
+The handover prompt and a replacement prompt are not split into parts. If the history does not fit the
+summarizer's context window, they fail before any request. Pick a summarizer with
+a large enough window, or set `failurePolicy: "native"`.
 
 ## Status in the TUI
 
@@ -503,10 +448,8 @@ modes never show the running status. The writer line and the failure note are de
 ## Data and privacy
 
 - The extension makes model requests only during a compaction: the compactions a profile asks for, and one
-  compaction by the chat's own model when you type `/compact-once` or choose it in the box. A listed model can be
-  tried up to 1 + `summaryRetries` times before the next one is asked. A compaction takes a second request when the
-  reply is over 50,000 characters, or when Pi's own prompt is used and Pi splits a turn. Each try sends your history
-  again, and each request may be billed.
+  compaction by the chat's own model when you type `/compact-once` or choose it in the box. A compaction takes a
+  second request when the reply is over 50,000 characters, or when Pi's own prompt is used and Pi splits a turn.
 - It sends only the material of the compaction being run, and only to the providers you configured.
 - The extension's notices and status lines contain no conversation text, provider responses or credentials. When Pi's
   own summary fails, Pi prints its own error, which can include the provider's reply.

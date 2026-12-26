@@ -6,7 +6,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { promptSummaryAdapter } from "../src/pi/summary-adapter.ts";
-import { abortedSignal, assistantResponse, compactEvent, fakeModel, preparation, replyStream, usage } from "./compaction-fakes.ts";
+import { abortedSignal, assistantResponse, compactEvent, fakeModel, preparation, usage } from "./compaction-fakes.ts";
 
 const OVER = "a".repeat(50_001);
 const FILE_LISTS = "\n\n<read-files>\nsrc/a.ts\n</read-files>\n\n<modified-files>\nsrc/b.ts\n</modified-files>";
@@ -21,13 +21,13 @@ function summarizer(replies, { onRequest = () => undefined } = {}) {
       requests.push(context.messages[0].content[0].text);
       onRequest(requests.length);
       const reply = replies[requests.length - 1];
-      return replyStream(async () => { if (reply instanceof Error) throw reply; return reply; });
+      return { result: async () => { if (reply instanceof Error) throw reply; return reply; } };
     },
   };
 }
 
-const summarize = (session, event = compactEvent(), silenceLimitMs = 60_000) =>
-  promptSummaryAdapter.summarize({ event, session, model: fakeModel("other", "summarizer"), summarizer: { mode: "specified", models: ["other/summarizer"] }, silenceLimitMs });
+const summarize = (session, event = compactEvent()) =>
+  promptSummaryAdapter.summarize({ event, session, model: fakeModel("other", "summarizer"), summarizer: { mode: "specified", models: ["other/summarizer"] } });
 
 test("a reply over the ceiling is asked for once more from the reply alone, and the shorter complete note is saved", async () => {
   const session = summarizer([assistantResponse(OVER), assistantResponse("the shorter note")]);
@@ -57,18 +57,6 @@ test("a note still over the ceiling after shortening is saved, said, and not ask
   assert.equal(session.requests.length, 2);
   assert.ok(result.summary.startsWith("b".repeat(55_000)));
   assert.equal(result.details.lengthNote, "The summary was shortened from 60,000 to 55,000 characters, still over the 50,000 character limit.");
-});
-
-// A hung shortening must not cost the note that is already whole.
-test("a shortening request that sends nothing is left after the silence limit, and the first note is saved", { timeout: 5_000 }, async () => {
-  const session = summarizer([assistantResponse(OVER)]);
-  const whole = session.streamSimple;
-  session.streamSimple = (model, context) =>
-    (session.requests.length === 0 ? whole(model, context) : replyStream(() => new Promise(() => undefined)));
-  const result = await summarize(session, compactEvent(), 50);
-
-  assert.equal(result.summary, `${OVER}${FILE_LISTS}`);
-  assert.equal(result.details.lengthNote, UNSHORTENED);
 });
 
 test("when shortening fails or does not get shorter, the complete first note is saved and said", async (t) => {

@@ -23,10 +23,8 @@ export interface FailedCompaction {
 export interface RequestedRun {
   once: boolean;
   instructions: string | undefined;
-  advertised: readonly string[];
+  advertised?: string | undefined;
 }
-
-const keysOf = (models: readonly (NamedModel | undefined)[]): string[] => models.flatMap((model) => (model ? [model.key] : []));
 
 export function createCompactFailures(status: CompactStatusTracker) {
   let standing: Failure | undefined;
@@ -100,8 +98,7 @@ export function createCompactFailures(status: CompactStatusTracker) {
     draw(port);
     if (!chose) return;
     const isOnce = picked === words.once;
-    const named = isOnce ? [chat] : (failure.listed ?? [failure.failed]);
-    request(port, compact, { once: isOnce, instructions, advertised: keysOf(named) });
+    request(port, compact, { once: isOnce, instructions, advertised: isOnce ? chat?.key : (failure.listed ?? failure.failed)?.key });
   };
 
   return {
@@ -121,7 +118,7 @@ export function createCompactFailures(status: CompactStatusTracker) {
       });
     },
     compactOnce(port: FailurePort, compact: CompactCapability, instructions: string | undefined): void {
-      request(port, compact, { once: true, instructions, advertised: keysOf([port.chatModel()]) });
+      request(port, compact, { once: true, instructions, advertised: port.chatModel()?.key });
     },
     takeRequested(): RequestedRun | undefined {
       const run = armed;

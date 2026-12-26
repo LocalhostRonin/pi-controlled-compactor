@@ -5,7 +5,7 @@ import { SessionManager, type ExtensionAPI, type ExtensionContext } from "@earen
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerControlledCompactor } from "../src/index.ts";
 import { SESSION_PROFILE_ENTRY } from "../src/core/session-profile.ts";
-import { abortedSignal, assistantResponse, compactEvent, fakeModel, preparation, usage, replyStream } from "./compaction-fakes.ts";
+import { abortedSignal, assistantResponse, compactEvent, fakeModel, preparation, usage } from "./compaction-fakes.ts";
 
 type ExtensionMode = ExtensionContext["mode"];
 type RegisteredCommand = { handler: (args: string, ctx: never) => Promise<void> };
@@ -38,7 +38,9 @@ async function fixture(options: { projectTrusted?: boolean; mode?: ExtensionMode
       _model: unknown,
       _request: { messages: Array<{ content: Array<{ type: string; text?: string }> }> },
       _options: unknown,
-    ) => replyStream(async () => replies.shift() ?? assistantResponse("offline summary"))),
+    ) => ({
+      result: async () => replies.shift() ?? assistantResponse("offline summary"),
+    })),
   };
   const sessionEntries: Array<{ type: "custom"; customType: string; data?: unknown }> = [];
   const sessionManager = {
@@ -104,8 +106,8 @@ async function fixture(options: { projectTrusted?: boolean; mode?: ExtensionMode
 // Every plugin summary ends with its recovery section; these tests read what the summarizer wrote ahead of it.
 const beforeRecovery = (summary: string): string => summary.split("\n\n<context-recovery>\n")[0]!;
 
-const specified = (model: string, rest: object = {}) => ({ summarizer: { mode: "specified", models: [model], summaryRetries: 0, ...rest } });
-const sameModel = (rest: object) => ({ summarizer: { mode: "same-model", summaryRetries: 0, ...rest } });
+const specified = (model: string, rest: object = {}) => ({ summarizer: { mode: "specified", models: [model], ...rest } });
+const sameModel = (rest: object) => ({ summarizer: { mode: "same-model", ...rest } });
 
 async function compactOnce(fx: Awaited<ReturnType<typeof fixture>>): Promise<void> {
   await fx.commands.get("compact-once")!.handler("", fx.context as never);
@@ -722,7 +724,7 @@ describe("compact activity status", () => {
     await writeProjectConfig(fx.cwd, { version: 2, default: specified("other/summarizer") });
     let release!: (value: ReturnType<typeof assistantResponse>) => void;
     const gated = new Promise<ReturnType<typeof assistantResponse>>((resolve) => { release = resolve; });
-    fx.modelRegistry.streamSimple = vi.fn(() => replyStream(() => gated));
+    fx.modelRegistry.streamSimple = vi.fn(() => ({ result: () => gated }));
 
     const operation = fx.beforeCompact(compactEvent({ reason: "threshold" }), fx.context);
     await vi.waitFor(() => expect(fx.ui.setStatus).toHaveBeenCalledWith("pi-controlled-compactor", "Auto compact (summarizer)"));
@@ -858,7 +860,7 @@ describe("compact activity status", () => {
     await writeProjectConfig(fx.cwd, { version: 2, default: specified("other/summarizer") });
     let release!: (value: ReturnType<typeof assistantResponse>) => void;
     const gated = new Promise<ReturnType<typeof assistantResponse>>((resolve) => { release = resolve; });
-    fx.modelRegistry.streamSimple = vi.fn(() => replyStream(() => gated));
+    fx.modelRegistry.streamSimple = vi.fn(() => ({ result: () => gated }));
 
     const operation = fx.beforeCompact(compactEvent(), fx.context);
     await vi.waitFor(() => expect(fx.ui.setStatus).toHaveBeenCalledTimes(1));
@@ -976,7 +978,7 @@ describe("the failure line", () => {
   it("says which model failed, pi's own included, and goes once a compaction succeeds", async () => {
     const fx = await fixture({ mode: "rpc" });
     await writeProjectConfig(fx.cwd, { version: 2, default: specified("other/summarizer") });
-    fx.modelRegistry.streamSimple.mockReturnValueOnce(replyStream<never>(async () => { throw new Error("connect ECONNREFUSED 127.0.0.1:1"); }));
+    fx.modelRegistry.streamSimple.mockReturnValueOnce({ result: async () => { throw new Error("connect ECONNREFUSED 127.0.0.1:1"); } });
     await expect(fx.beforeCompact(compactEvent(), fx.context)).resolves.toEqual({ cancel: true });
     await emit(fx, "session_compact_failed", compactFailedEvent());
     expect(offered(fx)).toEqual([
@@ -1050,7 +1052,7 @@ describe("the failure line", () => {
   it("with failurePolicy native, a request that fails outright is named on pi's writer line", async () => {
     const fx = await fixture({ mode: "rpc" });
     await writeProjectConfig(fx.cwd, { version: 2, default: specified("other/summarizer", { failurePolicy: "native" }) });
-    fx.modelRegistry.streamSimple.mockReturnValueOnce(replyStream<never>(async () => { throw new Error("connect ECONNREFUSED 127.0.0.1:1"); }));
+    fx.modelRegistry.streamSimple.mockReturnValueOnce({ result: async () => { throw new Error("connect ECONNREFUSED 127.0.0.1:1"); } });
 
     await expect(fx.beforeCompact(compactEvent(), fx.context)).resolves.toBeUndefined();
     await emit(fx, "session_compact", sessionCompactEvent("pi native summary", false));

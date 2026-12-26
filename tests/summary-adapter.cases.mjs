@@ -10,7 +10,7 @@ import { promptSummaryAdapter, summarizeWithPiPrompt } from "../src/pi/summary-a
 import { VERSION } from "@earendil-works/pi-coding-agent";
 import { CompactInputBudgetError, REPLACEMENT_SYSTEM_PROMPT, SPLIT_TURN_MARKER } from "../src/core/summary.ts";
 import { MAX_SUMMARY_CHARS } from "../src/core/handover.ts";
-import { abortedSignal, assistantResponse, compactEvent, fakeModel, preparation, replyStream, usage } from "./compaction-fakes.ts";
+import { abortedSignal, assistantResponse, compactEvent, fakeModel, preparation, usage } from "./compaction-fakes.ts";
 
 const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const REPLACEMENT_REFUSAL = "Compact replacement-prompt summary";
@@ -28,10 +28,12 @@ function summarizer({ completions = [], streams = [], thinking = undefined, onRe
     streamSimple: (model, request, options) => {
       const own = request.systemPrompt?.startsWith("You are a compaction summarizer");
       (own ? completed : streamed).push({ model, request, options });
-      return replyStream(async () => {
-        onResponse?.();
-        return (own ? completions : streams).shift() ?? assistantResponse(own ? "offline custom summary" : "offline native-prompt summary");
-      });
+      return {
+        result: async () => {
+          onResponse?.();
+          return (own ? completions : streams).shift() ?? assistantResponse(own ? "offline custom summary" : "offline native-prompt summary");
+        },
+      };
     },
   };
 }
@@ -42,7 +44,7 @@ const sameModel = (rest) => ({ mode: "same-model", ...rest });
 const specified = (model, rest = {}) => ({ mode: "specified", models: [model], ...rest });
 
 function request(session, { event = compactEvent(), model = MODEL, summarizer = sameModel({ prompt: "summarize {{conversation}}" }) } = {}) {
-  return { event, session, model, summarizer, silenceLimitMs: 60_000 };
+  return { event, session, model, summarizer };
 }
 
 test("a replacement prompt gets its own request, the file tags appended, and a result that keeps pi's boundary", async () => {
@@ -71,6 +73,7 @@ test("a replacement prompt gets its own request, the file tags appended, and a r
   assert.match(prompt, /<manual-compact-instructions>\nfocus on risks\n<\/manual-compact-instructions>$/);
   assert.equal("maxTokens" in options, false, "the model's own output limit applies");
   assert.equal(options.cacheRetention, "none");
+  assert.equal(options.signal, event.signal);
   assert.match(options.sessionId, UUID_V7);
   assert.equal("reasoning" in options, false, "a model that does not reason is never asked to");
 });
@@ -192,7 +195,6 @@ test("a cancelled compaction stops a replacement prompt before the call and disc
   const controller = new AbortController();
   const during = summarizer({ onResponse: () => controller.abort() });
   await assert.rejects(promptSummaryAdapter.summarize(request(during, { event: compactEvent({ signal: controller.signal }) })), { name: "AbortError" });
-  assert.equal(during.completed[0].options.signal.aborted, true, "the request itself is stopped");
   assert.equal(during.completed.length, 1);
 });
 
@@ -272,7 +274,6 @@ test("a cancelled compaction stops pi's prompt before the model is called and di
   const controller = new AbortController();
   const during = summarizer({ onResponse: () => controller.abort() });
   await assert.rejects(summarizeWithPiPrompt(request(during, { event: compactEvent({ signal: controller.signal }) })), { name: "AbortError" });
-  assert.equal(during.streamed[0].options.signal.aborted, true, "the request itself is stopped");
   assert.equal(during.streamed.length, 1);
 });
 

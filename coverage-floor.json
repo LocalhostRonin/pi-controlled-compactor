@@ -6,11 +6,6 @@
       "functions": { "uncovered": 3 }
     },
     "files": {
-      "src/core/attempts.ts": {
-        "lines": { "uncovered": 0 },
-        "branches": { "uncovered": 0 },
-        "functions": { "uncovered": 0 }
-      },
       "src/core/config-parse.ts": {
         "lines": { "uncovered": 0 },
         "branches": { "uncovered": 0 },
@@ -126,11 +121,6 @@
       "functions": { "uncovered": 0 }
     },
     "files": {
-      "src/core/attempts.ts": {
-        "lines": { "uncovered": 0 },
-        "branches": { "uncovered": 0 },
-        "functions": { "uncovered": 0 }
-      },
       "src/core/config-parse.ts": {
         "lines": { "uncovered": 0 },
         "branches": { "uncovered": 0 },

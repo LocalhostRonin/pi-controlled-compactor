@@ -11,8 +11,8 @@ export function interceptsCompaction(summarizer: Summarizer): summarizer is Conf
   return summarizer.mode === "specified" || (summarizer.mode === "same-model" && hasPrompt(summarizer));
 }
 
-export function summarizerModels(summarizer: ConfiguredSummarizer): readonly (string | undefined)[] {
-  return summarizer.mode === "specified" ? summarizer.models : [undefined];
+export function summarizerModel(summarizer: ConfiguredSummarizer): string | undefined {
+  return summarizer.mode === "specified" ? summarizer.models[0] : undefined;
 }
 
 export class CompactInputBudgetError extends Error {

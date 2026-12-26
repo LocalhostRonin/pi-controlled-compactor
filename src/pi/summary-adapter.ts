@@ -25,12 +25,9 @@ import { HANDOVER_PROMPT, HANDOVER_SYSTEM_PROMPT, lengthNote, markUnseenPaths, M
 import { stripRecoveryBlocks } from "../core/recovery.ts";
 import { reasonFromReply } from "../core/failure.ts";
 import type { ConfiguredSummarizer } from "../core/summary.ts";
-import { watchSilence } from "./idle-compact.ts";
-import type { SilenceWatch } from "./idle-compact.ts";
 import { readContextWindow } from "./model-window.ts";
 
-type ReplyStream = ReturnType<ModelRegistry["streamSimple"]>;
-type CompactResponse = Awaited<ReturnType<ReplyStream["result"]>>;
+type CompactResponse = Awaited<ReturnType<ReturnType<ModelRegistry["streamSimple"]>["result"]>>;
 
 export interface SummarizerPort {
   thinkingLevel(): ConfigThinkingLevel | undefined;
@@ -42,20 +39,10 @@ export interface CustomSummaryRequest {
   session: SummarizerPort;
   model: Model<Api>;
   summarizer: ConfiguredSummarizer;
-  silenceLimitMs: number;
 }
 
 export interface CompactSummaryAdapter {
   summarize(request: CustomSummaryRequest): Promise<CompactionResult>;
-}
-
-function readReply(watch: SilenceWatch, stream: ReplyStream, result: () => Promise<CompactResponse>): Promise<CompactResponse> {
-  return watch.until(async () => {
-    for await (const event of stream) {
-      if (event.type !== "start") watch.heard();
-    }
-    return result();
-  });
 }
 
 function compactReasoningLevel(summarizer: ConfiguredSummarizer, session: SummarizerPort): ThinkingLevel | undefined {
@@ -182,11 +169,10 @@ export async function summarizeWithPiPrompt(request: CustomSummaryRequest): Prom
   const customInstructions = [request.event.customInstructions, RETENTION_INSTRUCTIONS].filter(Boolean).join("\n\n");
   const event = { ...request.event, customInstructions };
   const stream: Parameters<typeof compact>[7] = (streamModel, providerContext, options) => {
-    const watch = watchSilence(request.silenceLimitMs, request.event.signal);
-    const resultStream = session.streamSimple(streamModel, providerContext, { ...options, signal: watch.signal });
+    const resultStream = session.streamSimple(streamModel, providerContext, options);
     const originalResult = resultStream.result.bind(resultStream);
     resultStream.result = async () => {
-      const response = await readReply(watch, resultStream, originalResult);
+      const response = await originalResult();
       const text = assertFinalResponse(response, "Pi-prompt");
       return { ...response, content: [{ type: "text" as const, text }] };
     };
@@ -229,18 +215,16 @@ async function ask(request: CustomSummaryRequest, systemPrompt: string, text: st
   const { event, session, model, summarizer } = request;
   const reasoningLevel = compactReasoningLevel(summarizer, session);
   event.signal.throwIfAborted();
-  const watch = watchSilence(request.silenceLimitMs, event.signal);
-  const stream = session.streamSimple(
+  const response = await session.streamSimple(
     model,
     { systemPrompt, messages: [{ role: "user", content: [{ type: "text", text }], timestamp: Date.now() }] },
     {
-      signal: watch.signal,
+      signal: event.signal,
       cacheRetention: "none",
       sessionId: uuidv7(),
       ...(model.reasoning && reasoningLevel ? { reasoning: reasoningLevel } : {}),
     },
-  );
-  const response = await readReply(watch, stream, () => stream.result());
+  ).result();
   event.signal.throwIfAborted();
   const reply = stripFileTags(assertFinalResponse(response, label));
   if (!reply) throw new SummaryRejected(`Compact ${label} summary was empty`, "the reply was empty", "cut");

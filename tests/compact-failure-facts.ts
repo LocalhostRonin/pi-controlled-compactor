@@ -31,9 +31,8 @@ const STALE = "The models changed after you asked for that. Nothing was compacte
 const DONE = "This chat is already compacted. Nothing was done.";
 const ALERT = `${TITLE}. Your chat is unchanged. To compact now with ${OFFLINE_MODEL_ID}, type /compact-once.`;
 
-// One attempt per model: retrying belongs to the fallback facts.
 const listing = (model: string, rest: Record<string, string> = {}) =>
-  JSON.stringify({ version: 2, default: { summarizer: { mode: "specified", models: [model], summaryRetries: 0, ...rest } } });
+  JSON.stringify({ version: 2, default: { summarizer: { mode: "specified", models: [model], ...rest } } });
 const down = () => fauxAssistantMessage("", { stopReason: "error", errorMessage: "Connection error." });
 const summary = (text: string) => () => fauxAssistantMessage(text);
 
@@ -508,11 +507,6 @@ export function defineCompactFailureFacts(test: (name: string, run: () => Promis
       ["Premature close", "qwen is not answering"],
       ["402 This request requires more credits", "qwen is out of credit"],
       ["400 Your credit balance is too low to access the API", "qwen is out of credit"],
-      // The person's choice sends a limit or no credit to the next model at once, so each wording must be told apart from an error.
-      [`xai API error (402): {"error":"Your team has used all available credits"}`, "qwen is out of credit"],
-      [`400 {"type":"error","error":{"type":"invalid_request_error","message":"You're out of extra usage. Add more and keep going."}}`, "qwen is out of credit"],
-      [`400 {"type":"error","error":{"type":"invalid_request_error","message":"Third-party apps now draw from your extra usage, not your plan limits. Add more and keep going."}}`, "qwen is out of credit"],
-      ["Throttling error: Too many tokens, please wait before trying again.", "qwen hit its usage limit"],
       ["400 request (9000 tokens) exceeds the available context size (8192 tokens)", "this chat is too large for qwen"],
     ];
     for (const [reply, headline] of reasons) {
@@ -1229,41 +1223,6 @@ export function defineCompactFailureFacts(test: (name: string, run: () => Promis
       } finally {
         await run.harness.close();
       }
-    }
-  });
-
-  // "Try again" asks the listed model, as pi's own compaction just did, so nothing the person asked for was dropped.
-  test("a Try again waiting for the reply is dropped without being called a one-time compaction", async () => {
-    let answer = (_choice: string) => {};
-    const late = new Promise<string>((resolve) => { answer = resolve; });
-    const run = await start({ chatContextWindow: 1_000, answers: [late] });
-    try {
-      const { harness } = run;
-      fill(harness, "first topic ".repeat(20));
-      let release = () => {};
-      const held = new Promise<void>((resolve) => { release = resolve; });
-      harness.provider.setResponses([async () => { await held; return fauxAssistantMessage("reply ".repeat(600)); }]);
-      harness.summarizerProvider.setResponses([down, summary("BY_LISTED"), summary("BY_LISTED_SPLIT")]);
-      let ends = 0;
-      harness.session.subscribe((event) => {
-        if (event.type === "compaction_end") ends++;
-      });
-
-      await assert.rejects(harness.session.compact());
-      await until("the box", () => run.boxes.length === 1);
-      const reply = harness.session.prompt("go on");
-      await until("the reply to start", () => harness.provider.state.callCount === 1);
-      answer(AGAIN);
-      for (let step = 0; step < 20; step++) await turn();
-      release();
-      await reply;
-      await run.compactions(2);
-      for (let step = 0; step < 20; step++) await turn();
-
-      assert.equal(ends, 2);
-      assert.equal(run.notices.at(-1), `Compaction summary written by ${SUMMARIZER}.`);
-    } finally {
-      await run.harness.close();
     }
   });
 

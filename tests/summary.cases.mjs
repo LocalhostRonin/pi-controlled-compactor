@@ -14,7 +14,7 @@ import {
   hasPrompt,
   interceptsCompaction,
   renderPrompt,
-  summarizerModels,
+  summarizerModel,
 } from "../src/core/summary.ts";
 
 const VALUES = { conversation: "CONVERSATION", previousSummary: "PREVIOUS", turnPrefix: "PREFIX", customInstructions: "FOCUS" };
@@ -54,8 +54,8 @@ test("a summarizer intercepts compaction when a model is named or a prompt repla
   assert.equal(interceptsCompaction({ mode: "same-model", thinkingLevel: "high", failurePolicy: "native" }), false);
   assert.equal(interceptsCompaction({ mode: "same-model", prompt: "x" }), true);
   assert.equal(interceptsCompaction({ mode: "specified", models: ["a/b"] }), true);
-  assert.deepEqual(summarizerModels({ mode: "specified", models: ["a/b", "c/d"] }), ["a/b", "c/d"]);
-  assert.deepEqual(summarizerModels({ mode: "same-model", prompt: "x" }), [undefined], "one request, to the chat model");
+  assert.equal(summarizerModel({ mode: "specified", models: ["a/b", "c/d"] }), "a/b");
+  assert.equal(summarizerModel({ mode: "same-model", prompt: "x" }), undefined);
 });
 
 test("the budget error is its own type with its own name, and the file tags follow a trimmed summary", () => {

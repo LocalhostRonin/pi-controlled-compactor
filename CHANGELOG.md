@@ -15,16 +15,9 @@ All notable changes to this project are documented here. The format follows
   A complete summary is no longer refused for its length, including a replacement prompt's over 32,000 characters.
 - The summary request no longer caps the reply at 80% of Pi's `reserveTokens`; the model's own output limit applies.
 - The previous summary's file lists are no longer sent back to the model, so each list appears once.
-- Every model listed in `models` can now be asked, so the history being compacted can reach a later one. Before, only
-  the first was used.
-- A listed model that answers with an error is asked twice more before the next one. A usage limit or no credit moves
-  to the next one at once.
 
 ### Added
 - Paths the handover note lists under "Read first" that appear nowhere in what was sent are marked as not found.
-- Fallback models: when a listed model cannot write the summary, the next listed one is asked. The line after a
-  compaction names the writer and why earlier models were skipped; when all fail, the box and note name each reason.
-- `summaryRetries` (default 2) and `silenceTimeoutSeconds` (default 120) summarizer settings.
 
 ### Fixed
 - `thinkingLevel` now reaches the request of a replacement `prompt`.

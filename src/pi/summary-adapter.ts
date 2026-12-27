@@ -26,7 +26,7 @@ import { stripRecoveryBlocks } from "../core/recovery.ts";
 import { reasonFromReply } from "../core/failure.ts";
 import type { ConfiguredSummarizer } from "../core/summary.ts";
 import { watchSilence } from "./idle-compact.ts";
-import type { SilenceWatch } from "./idle-compact.ts";
+import type { QuietNotice, SilenceWatch } from "./idle-compact.ts";
 import { readContextWindow } from "./model-window.ts";
 
 type ReplyStream = ReturnType<ModelRegistry["streamSimple"]>;
@@ -43,6 +43,7 @@ export interface CustomSummaryRequest {
   model: Model<Api>;
   summarizer: ConfiguredSummarizer;
   silenceLimitMs: number;
+  quiet?: QuietNotice | undefined;
 }
 
 export interface CompactSummaryAdapter {
@@ -182,7 +183,7 @@ export async function summarizeWithPiPrompt(request: CustomSummaryRequest): Prom
   const customInstructions = [request.event.customInstructions, RETENTION_INSTRUCTIONS].filter(Boolean).join("\n\n");
   const event = { ...request.event, customInstructions };
   const stream: Parameters<typeof compact>[7] = (streamModel, providerContext, options) => {
-    const watch = watchSilence(request.silenceLimitMs, request.event.signal);
+    const watch = watchSilence(request.silenceLimitMs, request.event.signal, request.quiet);
     const resultStream = session.streamSimple(streamModel, providerContext, { ...options, signal: watch.signal });
     const originalResult = resultStream.result.bind(resultStream);
     resultStream.result = async () => {
@@ -229,7 +230,7 @@ async function ask(request: CustomSummaryRequest, systemPrompt: string, text: st
   const { event, session, model, summarizer } = request;
   const reasoningLevel = compactReasoningLevel(summarizer, session);
   event.signal.throwIfAborted();
-  const watch = watchSilence(request.silenceLimitMs, event.signal);
+  const watch = watchSilence(request.silenceLimitMs, event.signal, request.quiet);
   const stream = session.streamSimple(
     model,
     { systemPrompt, messages: [{ role: "user", content: [{ type: "text", text }], timestamp: Date.now() }] },
@@ -249,7 +250,7 @@ async function ask(request: CustomSummaryRequest, systemPrompt: string, text: st
 
 async function shorterReply(request: CustomSummaryRequest, systemPrompt: string, draft: string): Promise<Reply | undefined> {
   try {
-    return await ask(request, systemPrompt, shortenPrompt(draft), "shortening");
+    return await ask({ ...request, quiet: undefined }, systemPrompt, shortenPrompt(draft), "shortening");
   } catch {
     request.event.signal.throwIfAborted();
     return undefined;

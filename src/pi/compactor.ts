@@ -21,12 +21,14 @@ import { createCompactFailures } from "./compact-failure.ts";
 import type { FailedCompaction, FailurePort, RequestedRun } from "./compact-failure.ts";
 import { createCompactStatusTracker } from "./compact-status.ts";
 import { notifyPerson } from "./diagnostic.ts";
-import { pause, SilentModelError } from "./idle-compact.ts";
-import type { CompactCapability, IdleCompactOptions, IdleCompactScheduler, IdlePort } from "./idle-compact.ts";
+import { pause, SilentModelError, StoppedWaitingError } from "./idle-compact.ts";
+import type { CompactCapability, IdleCompactOptions, IdleCompactScheduler, IdlePort, QuietNotice } from "./idle-compact.ts";
 import { summarizeWithPiPrompt } from "./summary-adapter.ts";
 import type { CompactSummaryAdapter, SummarizerPort } from "./summary-adapter.ts";
+import { waitingFor } from "./waiting.ts";
+import type { WaitingPort } from "./waiting.ts";
 
-export interface SessionPort extends FailurePort, IdlePort {
+export interface SessionPort extends FailurePort, IdlePort, WaitingPort {
   model(): Model<Api> | undefined;
   findModel(provider: string, modelId: string): Model<Api> | undefined;
   cwd(): string;
@@ -132,6 +134,7 @@ function readRejection(error: unknown): Rejection {
     const thrown: unknown = error instanceof Error ? error.message : "";
     const message = String(thrown);
     if (error instanceof SilentModelError) return { kind: "silent", overBudget: false, refused: undefined, message };
+    if (error instanceof StoppedWaitingError) return { kind: "stopped", overBudget: false, refused: undefined, message };
     if (error instanceof CompactInputBudgetError) return { kind: "large", overBudget: true, refused: undefined, message };
     if (error instanceof SummaryRejected) return { kind: error.kind, overBudget: false, refused: error.reason, message };
     return { kind: reasonFromReply(typeof error === "string" ? error : message), overBudget: false, refused: undefined, message };
@@ -140,7 +143,8 @@ function readRejection(error: unknown): Rejection {
   }
 }
 
-function failureReason({ overBudget, refused }: Rejection, writer: string): string {
+function failureReason({ kind, overBudget, refused }: Rejection, writer: string): string {
+  if (kind === "stopped") return `you stopped waiting for ${writer}`;
   if (overBudget) return `the conversation is too large for ${writer}`;
   if (refused !== undefined) return `${writer} wrote no summary: ${refused}`;
   return `the request to ${writer} failed`;
@@ -176,8 +180,12 @@ async function chatModelSummarizer(session: SessionPort, agentDir: string): Prom
   try {
     const resolved = await effectiveSummarizer(session, agentDir);
     if (resolved.mode === "native") return { summarizer: plain, listed: undefined };
-    const { silenceTimeoutSeconds } = resolved;
-    plain = { mode: "same-model", ...(silenceTimeoutSeconds === undefined ? {} : { silenceTimeoutSeconds }) };
+    const { silenceTimeoutSeconds, modelSilenceTimeoutSeconds } = resolved;
+    plain = {
+      mode: "same-model",
+      ...(silenceTimeoutSeconds === undefined ? {} : { silenceTimeoutSeconds }),
+      ...(modelSilenceTimeoutSeconds === undefined ? {} : { modelSilenceTimeoutSeconds }),
+    };
     if (!interceptsCompaction(resolved)) return { summarizer: plain, listed: undefined };
     return {
       summarizer: { ...plain, prompt: resolved.prompt, thinkingLevel: resolved.thinkingLevel },
@@ -216,10 +224,13 @@ async function runConfiguredSummary(
   adapter: CompactSummaryAdapter,
   piPrompt: boolean,
   skipped: readonly Skipped[],
+  quiet: QuietNotice | undefined,
 ): Promise<CompactionResult> {
   const model = chooseModel(configured, session);
-  const silenceLimitMs = (summarizer.silenceTimeoutSeconds ?? DEFAULT_SETTINGS.attempts.silenceTimeoutSeconds) * 1_000;
-  const request = { event: withoutOldRecovery(event), session: session.summarizer, model, silenceLimitMs };
+  const silenceSeconds = summarizer.modelSilenceTimeoutSeconds?.[`${model.provider}/${model.id}`]
+    ?? summarizer.silenceTimeoutSeconds
+    ?? DEFAULT_SETTINGS.attempts.silenceTimeoutSeconds;
+  const request = { event: withoutOldRecovery(event), session: session.summarizer, model, silenceLimitMs: silenceSeconds * 1_000, quiet };
   const result = piPrompt
     ? await summarizeWithPiPrompt({ ...request, summarizer })
     : await adapter.summarize({ ...request, summarizer });
@@ -264,21 +275,27 @@ interface Chain {
 async function askInTurn({ event, session, summarizer, adapter, retries, piPrompt, announce }: Chain): Promise<ChainOutcome> {
   const models = summarizerModels(summarizer);
   const skipped: Skipped[] = [];
+  const waiting = waitingFor(session);
   let attempt = FIRST_ATTEMPT;
   for (;;) {
     const configured = models[attempt.model];
     announce(configured);
+    const after = attempt.model + 1;
+    const next = after < models.length ? namedModel(models[after], session) : undefined;
     try {
-      const compaction = await runConfiguredSummary(event, session, summarizer, configured, adapter, piPrompt, skipped);
+      const quiet = waiting.ask(namedModel(configured, session), next);
+      const compaction = await runConfiguredSummary(event, session, summarizer, configured, adapter, piPrompt, skipped, quiet);
       return { ok: true, compaction, writer: namedModel(configured, session) };
     } catch (error) {
       event.signal.throwIfAborted();
       const rejection = readRejection(error);
-      const next = attemptAfter(attempt, rejection.kind, { models: models.length, retries });
-      if (next?.model !== attempt.model) skipped.push({ model: namedModel(configured, session), reason: rejection.kind });
-      if (next === undefined) return { ok: false, last: rejection, failed: skipped.at(-1)?.model, skipped };
-      if (next.model === attempt.model) await pause(RETRY_PAUSE_MS, event.signal);
-      attempt = next;
+      const following = attemptAfter(attempt, rejection.kind, { models: models.length, retries });
+      if (following?.model !== attempt.model) skipped.push({ model: namedModel(configured, session), reason: rejection.kind });
+      if (following === undefined) return { ok: false, last: rejection, failed: skipped.at(-1)?.model, skipped };
+      if (following.model === attempt.model) await pause(RETRY_PAUSE_MS, event.signal);
+      attempt = following;
+    } finally {
+      waiting.end();
     }
   }
 }

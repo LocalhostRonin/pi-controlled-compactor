@@ -21,6 +21,7 @@ function mayAnswerIfAskedAgain(reason: FailureReason): boolean {
     case "cut":
       return true;
     case "silent":
+    case "stopped":
     case "limit":
     case "credit":
     case "large":

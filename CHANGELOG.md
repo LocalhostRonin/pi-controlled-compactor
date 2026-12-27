@@ -11,11 +11,18 @@ All notable changes to this project are documented here. The format follows
   the first was used.
 - A listed model that answers with an error is asked twice more before the next one. A usage limit or no credit moves
   to the next one at once.
+- The note that stays after a failed compaction no longer repeats each model's reason, so a small page does not cut
+  off how to compact. The box and the automatic message still give the reasons.
 
 ### Added
 - Fallback models: when a listed model cannot write the summary, the next listed one is asked. The line after a
-  compaction names the writer and why earlier models were skipped; when all fail, the box and note name each reason.
+  compaction names the writer and why earlier models were skipped; when all fail, the box and the automatic message name
+  each reason.
 - `summaryRetries` (default 2) and `silenceTimeoutSeconds` (default 120) summarizer settings.
+- `modelSilenceTimeoutSeconds` sets the wait for single models, for providers that send nothing until the reply is
+  finished.
+- RPC hosts name the summary model being waited for. After 60 seconds of silence a window offers to stop waiting for
+  it and ask the next one.
 
 ## [0.1.3] - 2026-12-26
 

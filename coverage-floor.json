@@ -111,6 +111,11 @@
         "branches": { "uncovered": 16 },
         "functions": { "uncovered": 0 }
       },
+      "src/pi/waiting.ts": {
+        "lines": { "uncovered": 0 },
+        "branches": { "uncovered": 0 },
+        "functions": { "uncovered": 0 }
+      },
       "src/store/config-files.ts": {
         "lines": { "uncovered": 0 },
         "branches": { "uncovered": 0 },
@@ -229,6 +234,11 @@
       "src/pi/summary-adapter.ts": {
         "lines": { "uncovered": 0 },
         "branches": { "uncovered": 2 },
+        "functions": { "uncovered": 0 }
+      },
+      "src/pi/waiting.ts": {
+        "lines": { "uncovered": 0 },
+        "branches": { "uncovered": 0 },
         "functions": { "uncovered": 0 }
       },
       "src/store/config-files.ts": {

@@ -18,7 +18,7 @@ import { compactEvent, fakePi, preparation } from "./compaction-fakes.ts";
 const IDLE_MINUTES = 1;
 const EVERY_HANDLER = ["session_before_compact", "session_compact", "session_compact_failed", "session_shutdown", "agent_end", "agent_start", "input", "agent_settled", "model_select"];
 
-const SESSION_MEMBERS = ["chatModel", "choose", "customEntries", "cwd", "findModel", "getContextUsage", "hasPendingMessages", "hasUI", "isIdle", "isProjectTrusted", "mode", "model", "notify", "sessionId", "setStatus", "setWidget", "summarizer", "transcriptPath"];
+const SESSION_MEMBERS = ["chatModel", "choose", "customEntries", "cwd", "findModel", "getContextUsage", "hasPendingMessages", "hasUI", "isIdle", "isProjectTrusted", "mode", "model", "notify", "openWindow", "sessionId", "setStatus", "setWidget", "summarizer", "transcriptPath"];
 const SUMMARIZER_MEMBERS = ["streamSimple", "thinkingLevel"];
 
 const CHAT_MODEL = { provider: "chat", id: "chat-model", contextWindow: 32768, maxTokens: 4096, reasoning: false };
@@ -38,6 +38,7 @@ function fakeContext() {
       setStatus: (key, text) => { statuses.push([key, text]); },
       setWidget: () => undefined,
       select: async () => undefined,
+      custom: async () => undefined,
     },
     modelRegistry: {
       find: () => CHAT_MODEL,

@@ -46,32 +46,60 @@ export class SilentModelError extends Error {
   }
 }
 
+export class StoppedWaitingError extends Error {
+  constructor() {
+    super("The person stopped waiting for the summary model");
+    this.name = "StoppedWaitingError";
+  }
+}
+
+export interface QuietNotice {
+  afterMs: number;
+  tell(stopWaiting: () => void): () => void;
+}
+
 export interface SilenceWatch {
   signal: AbortSignal;
   heard(): void;
   until<T>(reading: () => Promise<T>): Promise<T>;
 }
 
-export function watchSilence(limitMs: number, stop: AbortSignal): SilenceWatch {
+export function watchSilence(limitMs: number, stop: AbortSignal, quiet?: QuietNotice): SilenceWatch {
   const request = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let quietTimer: ReturnType<typeof setTimeout> | undefined;
+  let withdraw: (() => void) | undefined;
   let over = false;
+  let stoppedByPerson = false;
   const given = new Promise<never>((_resolve, reject) => {
-    request.signal.addEventListener("abort", () => reject(new SilentModelError()), { once: true });
+    const give = (): void => reject(stoppedByPerson ? new StoppedWaitingError() : new SilentModelError());
+    request.signal.addEventListener("abort", give, { once: true });
   });
   const end = (): void => {
     over = true;
     clearTimeout(timer);
+    clearTimeout(quietTimer);
     stop.removeEventListener("abort", abandon);
+    withdraw?.();
+    withdraw = undefined;
   };
   const abandon = (): void => {
     end();
     request.abort();
   };
+  const stopWaiting = (): void => {
+    stoppedByPerson = true;
+    abandon();
+  };
   const heard = (): void => {
     if (over) return;
     clearTimeout(timer);
     timer = setTimeout(abandon, limitMs);
+    if (!quiet) return;
+    clearTimeout(quietTimer);
+    quietTimer = setTimeout(() => {
+      withdraw ??= quiet.tell(stopWaiting);
+    }, quiet.afterMs);
   };
   given.catch(() => undefined);
   if (stop.aborted) abandon();

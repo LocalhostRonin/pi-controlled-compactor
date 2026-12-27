@@ -32,6 +32,24 @@ export function sessionPortOf(context: ExtensionContext): SessionPort {
     setWidget: (key, lines) => {
       context.ui.setWidget(key, lines);
     },
+    openWindow: (lines, onInput) => {
+      let finish: (() => void) | undefined;
+      let closed = false;
+      const close = (): void => {
+        closed = true;
+        finish?.();
+      };
+      context.ui.custom<undefined>((_tui, _theme, _keys, done) => {
+        finish = () => done(undefined);
+        if (closed) finish();
+        return {
+          render: (width) => lines.map((line) => line.slice(0, width)),
+          handleInput: (data) => onInput(data, close),
+          invalidate: () => undefined,
+        };
+      }).catch(() => undefined);
+      return close;
+    },
     isIdle: () => context.isIdle(),
     hasPendingMessages: () => context.hasPendingMessages(),
     getContextUsage: () => context.getContextUsage(),

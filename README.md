@@ -187,6 +187,7 @@ A `summarizer` has a `mode` and, depending on it, more fields:
 | `failurePolicy` | `fail` (default) or `native`. See [Failures](#failures). |
 | `summaryRetries` | How many more times a failed model is asked before the next one: 0 or more, default 2. Some failures are never retried (see [Fallback order](#fallback-order)). |
 | `silenceTimeoutSeconds` | How long a model may send nothing before it counts as hanging: 1 to 86400, default 120. |
+| `modelSilenceTimeoutSeconds` | A longer or shorter wait for single models, as `"provider/modelId": seconds` (see [One model's wait](#one-models-wait)). |
 
 A `same-model` summarizer with no `prompt` does not intercept compaction: Pi compacts as usual, so a
 `thinkingLevel` or `failurePolicy` on its own changes nothing. It only adjusts a summarizer that runs.
@@ -223,9 +224,38 @@ providers you trust with that data and expect each try to count against that pro
 - A model that sends nothing for `silenceTimeoutSeconds` is passed over without a retry. The clock starts again with
   everything the model sends, so a long summary that keeps arriving is never cut off, and total time is not limited.
   Pi's own `httpIdleTimeoutMs` setting (5 minutes by default) can end a silent request sooner than a longer value here.
+  Some models need [their own wait](#one-models-wait).
 - Escape stops the current request and starts no other.
 - Only a complete summary is stored. The line after a compaction names the model that wrote it and why each earlier
   one was skipped.
+
+### One model's wait
+
+Some providers send nothing until the whole reply is finished, so a model that is still writing looks the same as one
+that hangs. Give such a model a longer wait. Every model without its own entry keeps `silenceTimeoutSeconds`:
+
+```json
+{
+  "version": 2,
+  "default": {
+    "summarizer": {
+      "mode": "specified",
+      "models": ["provider-a/first-model", "provider-b/second-model"],
+      "modelSilenceTimeoutSeconds": { "provider-b/second-model": 600 }
+    }
+  }
+}
+```
+
+The price is that a model with a long wait is also waited for that long when it really does hang, unless you stop it.
+
+### Stopping the wait
+
+In the terminal UI, Escape stops the compaction, and the status line names the model being asked. RPC hosts show
+`Waiting for <model> to write the summary.` above the input. When that model has sent nothing for 60 seconds, a window
+opens, once per model in one compaction: Enter stops waiting for it and asks the next listed model, Escape or closing
+the window keeps waiting. The window closes by itself when the request ends. The later request that shortens a long note
+gets no window. It needs a host that draws Pi's custom components; elsewhere only the waiting line shows.
 
 ### Precedence
 

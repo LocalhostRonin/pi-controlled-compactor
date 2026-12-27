@@ -1,6 +1,7 @@
 export type FailureReason =
   | "unreachable"
   | "silent"
+  | "stopped"
   | "errored"
   | "missing"
   | "sign-in"
@@ -58,6 +59,8 @@ export function headline(reason: FailureReason, model: NamedModel | undefined): 
       return `${name} is not answering`;
     case "silent":
       return `${name} sent nothing in time`;
+    case "stopped":
+      return `you stopped waiting for ${name}`;
     case "errored":
       return `${name} answered with an error`;
     case "missing":
@@ -85,7 +88,7 @@ export function reasonsOf(skipped: readonly Skipped[]): string {
   return skipped
     .map(({ model, reason }) => {
       const words = headline(reason, model);
-      return `${words.replace(/^this /, "This ")}.`;
+      return `${words.replace(/^(this|you) /, (start) => `${start.charAt(0).toUpperCase()}${start.slice(1)}`)}.`;
     })
     .join(" ");
 }
@@ -147,7 +150,7 @@ export function failureWords(failure: Failure, chat: NamedModel | undefined): Fa
     boxTitle: boxLines.join("\n"),
     again,
     once: onceChat && `Compact once with ${onceChat.name}, this chat's own model`,
-    note: [`${title}.`, ...reasons, ...wayOut.note],
+    note: [`${title}.`, ...wayOut.note],
     footer: wayOut.footer,
     alert: [`${title}.`, ...reasons, "Your chat is unchanged.", wayOut.alert].join(" "),
   };

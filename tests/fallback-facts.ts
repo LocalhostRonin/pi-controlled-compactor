@@ -10,6 +10,8 @@ import {
   createOfflineCompactionHarness,
   fauxAssistantMessage,
   getCompactionEntries,
+  OFFLINE_MODEL_ID,
+  OFFLINE_PROVIDER_ID,
 } from "./offline-compaction-harness.ts";
 import { registerControlledCompactor } from "../src/index.ts";
 import { attemptAfter, FIRST_ATTEMPT } from "../src/core/attempts.ts";
@@ -37,6 +39,24 @@ interface Options {
   settings?: Record<string, unknown>;
   listed?: string[];
   answers?: Array<string | (() => Promise<string>)>;
+  mode?: "rpc" | "tui";
+  /** How the host takes a request for a window: it builds it at once unless this says otherwise. */
+  windowHost?: (build: () => Promise<undefined>) => Promise<undefined>;
+}
+
+/** A window the extension opened: its lines, whether it is still up, a key press, and the host's own close button. */
+interface Window {
+  lines: string[];
+  open: boolean;
+  press(key: string): void;
+  hostClose(): void;
+}
+
+/** Each runner lends its fake `setTimeout`, so a minute of silence does not take a minute. */
+export interface Clock {
+  fake(): void;
+  tick(ms: number): void;
+  real(): void;
 }
 
 const keyOf = (id: string) => (id.includes("/") ? id : `${id}-provider/${id}`);
@@ -72,7 +92,27 @@ async function start(options: Options) {
   const notices: Array<[string, string]> = [];
   const answers = [...(options.answers ?? [])];
   let note: string[] | undefined;
+  let waiting: string[] | undefined;
+  const windows: Window[] = [];
+  const build = (factory: (...args: unknown[]) => { render(width: number): string[]; handleInput(data: string): void; invalidate(): void }) =>
+    new Promise<undefined>((resolve) => {
+      const window: Window = { lines: [], open: true, press: () => undefined, hostClose: () => undefined };
+      const done = () => {
+        window.open = false;
+        resolve(undefined);
+      };
+      const component = factory(undefined, undefined, undefined, done);
+      // pi drops a component's cached drawing this way when the theme changes.
+      component.invalidate();
+      window.lines = component.render(80);
+      window.press = (key) => component.handleInput(key);
+      window.hostClose = done;
+      windows.push(window);
+    });
+  const host = options.windowHost ?? ((open) => open());
+  const custom = (factory: Parameters<typeof build>[0]) => host(() => build(factory));
   const ui = {
+    custom,
     select: async (title: string, choices: string[]) => {
       boxes.push([title, choices]);
       const answer = answers.shift();
@@ -82,12 +122,13 @@ async function start(options: Options) {
     setStatus: () => undefined,
     setWidget: (key: string, lines: string[] | undefined) => {
       if (key === "Compaction") note = lines;
+      if (key === "Summary model") waiting = lines;
     },
     setWorkingMessage: () => undefined,
     onTerminalInput: () => () => undefined,
     get theme() { return {} as never; },
   } as unknown as ExtensionUIContext;
-  await harness.session.bindExtensions({ uiContext: ui, mode: "rpc" });
+  await harness.session.bindExtensions({ uiContext: ui, mode: options.mode ?? "rpc" });
   let ended = 0;
   harness.session.subscribe((event) => {
     if (event.type === "compaction_end") ended++;
@@ -98,10 +139,13 @@ async function start(options: Options) {
   ]);
   const calls = (id: string) => stands.get(id)!.state.callCount;
   return {
+    stand: (id: string) => stands.get(id)!,
     harness,
     boxes,
     notices,
     note: () => note,
+    waiting: () => waiting,
+    windows,
     calls,
     save,
     compactions: (count: number) => until(`compaction ${count} to end`, () => ended >= count),
@@ -119,7 +163,38 @@ async function until(what: string, done: () => boolean): Promise<void> {
 
 const OWN_PROMPT = { prompt: "Summarize {{conversation}}" };
 
-export function defineFallbackFacts(test: (name: string, run: () => Promise<void>) => void): void {
+/** A reply the test sends when it chooses. */
+function held() {
+  let send!: (reply: ReturnType<typeof fauxAssistantMessage>) => void;
+  const reply = new Promise<ReturnType<typeof fauxAssistantMessage>>((resolve) => { send = resolve; });
+  return { step: () => reply, send };
+}
+
+async function settle(): Promise<void> {
+  for (let turn = 0; turn < 20; turn++) await new Promise((resolve) => setImmediate(resolve));
+}
+
+const ENTER = "\r";
+const ESCAPE = "\x1b";
+
+export function defineFallbackFacts(test: (name: string, run: () => Promise<void>) => void, clock: Clock): void {
+  const pass = async (ms: number) => {
+    await settle();
+    clock.tick(ms);
+    await settle();
+  };
+  /** Runs `body` on the fake clock against a fresh chat. */
+  const timed = async (options: Options, body: (run: Awaited<ReturnType<typeof start>>) => Promise<void>) => {
+    const run = await start(options);
+    clock.fake();
+    try {
+      await body(run);
+    } finally {
+      clock.real();
+      await run.harness.close();
+    }
+  };
+
   test("each failure kind is either asked again up to the limit or passed to the next listed model", () => {
     const askedAgain: Record<FailureReason, boolean> = {
       unreachable: true,
@@ -129,6 +204,7 @@ export function defineFallbackFacts(test: (name: string, run: () => Promise<void
       credit: false,
       cut: true,
       silent: false,
+      stopped: false,
       large: false,
       "sign-in": false,
       missing: false,
@@ -285,7 +361,7 @@ export function defineFallbackFacts(test: (name: string, run: () => Promise<void
     }
   });
 
-  test("when every listed model fails the chat is unchanged, the box and note give each reason, and Try all asks them again", async () => {
+  test("when every listed model fails the chat is unchanged, the box gives each reason, and Try all asks them again", async () => {
     const run = await start({
       settings: { ...OWN_PROMPT, summaryRetries: 0 },
       answers: ["Try all 2 again"],
@@ -452,5 +528,246 @@ export function defineFallbackFacts(test: (name: string, run: () => Promise<void
     assert.equal(reasonFromReply("Summarization failed: 402 This request requires more credits"), "credit");
     assert.equal(failureWords({ reason: "silent", failed: { key: "a/b", name: "Qwen" } }, undefined).boxTitle.split("\n")[0], "Not compacted: Qwen sent nothing in time");
     return Promise.resolve();
+  });
+
+  // Intent: the user wants a single model's wait set per machine; every model without its own keeps the usual one.
+  test("a model with its own wait is waited for that long, and the others keep the usual one", () => timed(
+    { settings: { modelSilenceTimeoutSeconds: { "second-provider/second": 600 } }, stands: [{ id: "first", replies: [silent] }, { id: "second" }] },
+    async (run) => {
+      const reply = held();
+      const second = run.stand("second");
+      second.setResponses([reply.step]);
+      const done = run.harness.session.compact();
+      await pass(119_999);
+      assert.equal(run.calls("second"), 0);
+      await pass(1);
+      await until("the second request", () => run.calls("second") === 1);
+      await pass(599_000);
+      reply.send(fauxAssistantMessage("BY_SECOND"));
+      await done;
+
+      assert.match(run.entry()!.summary, /BY_SECOND/);
+    },
+  ));
+
+  test("/compact-once waits for the chat model as long as its own wait says", () => timed(
+    { settings: { ...OWN_PROMPT, modelSilenceTimeoutSeconds: { [`${OFFLINE_PROVIDER_ID}/${OFFLINE_MODEL_ID}`]: 600 } }, stands: [{ id: "first" }] },
+    async (run) => {
+      const reply = held();
+      run.harness.provider.setResponses([reply.step]);
+      await run.harness.session.prompt("/compact-once");
+      await until("the request", () => run.harness.provider.state.callCount === 1);
+      await pass(599_000);
+      reply.send(fauxAssistantMessage("BY_CHAT"));
+      await run.compactions(1);
+
+      assert.match(run.entry()!.summary, /BY_CHAT/);
+    },
+  ));
+
+  // Intent: the user's ask to see which model is waited for and to stop waiting for one that hangs. The minute of
+  // silence before the window, once per model, is the reviewer's ruling: a working model can be silent that long.
+  test("after a minute of silence a window names the model and Enter asks the next one", () => timed(
+    { stands: [{ id: "first", replies: [silent] }, { id: "second", replies: [summary("BY_SECOND")] }] },
+    async (run) => {
+      const done = run.harness.session.compact();
+      await until("the request", () => run.calls("first") === 1);
+      assert.deepEqual(run.waiting(), ["Waiting for first to write the summary."]);
+      await pass(59_999);
+      assert.equal(run.windows.length, 0);
+      await pass(1);
+      assert.deepEqual(run.windows.map(({ lines }) => lines), [[
+        "first has sent nothing for a minute.",
+        "",
+        "Enter  stop waiting and ask second",
+        "Esc    keep waiting and close this window",
+      ]]);
+
+      run.windows[0]!.press(ENTER);
+      await done;
+
+      assert.equal(run.windows[0]!.open, false);
+      assert.equal(run.waiting(), undefined);
+      assert.match(run.entry()!.summary, /BY_SECOND/);
+      assert.equal(run.notices[0]![0], "Compaction summary written by second-provider/second. Skipped: You stopped waiting for first.");
+    },
+  ));
+
+  for (const [how, leave] of [["Escape", (window: Window) => window.press(ESCAPE)], ["the host's close button", (window: Window) => window.hostClose()]] as const) {
+    test(`closing the window with ${how} keeps waiting for the same model`, () => timed(
+      { stands: [{ id: "first" }, { id: "second" }] },
+      async (run) => {
+        const reply = held();
+        run.stand("first").setResponses([reply.step]);
+        const done = run.harness.session.compact();
+        await until("the request", () => run.calls("first") === 1);
+        await pass(60_000);
+        run.windows[0]!.press("x");
+        assert.equal(run.windows[0]!.open, true);
+        leave(run.windows[0]!);
+        await pass(30_000);
+        reply.send(fauxAssistantMessage("LATE_BY_FIRST"));
+        await done;
+
+        assert.match(run.entry()!.summary, /LATE_BY_FIRST/);
+        assert.deepEqual([run.windows.length, run.calls("second")], [1, 0]);
+      },
+    ));
+  }
+
+  test("the window closes when the summary arrives", () => timed(
+    { stands: [{ id: "first" }] },
+    async (run) => {
+      const reply = held();
+      run.stand("first").setResponses([reply.step]);
+      const done = run.harness.session.compact();
+      await until("the request", () => run.calls("first") === 1);
+      await pass(60_000);
+      assert.equal(run.windows[0]!.open, true);
+      assert.equal(run.windows[0]!.lines[2], "Enter  stop waiting (no other model is left to ask)");
+      reply.send(fauxAssistantMessage("BY_FIRST"));
+      await done;
+
+      assert.equal(run.windows[0]!.open, false);
+      assert.match(run.entry()!.summary, /BY_FIRST/);
+    },
+  ));
+
+  test("Escape on the compaction closes the window too", () => timed(
+    { stands: [{ id: "first", replies: [silent] }, { id: "second" }] },
+    async (run) => {
+      const done = assert.rejects(run.harness.session.compact());
+      await until("the request", () => run.calls("first") === 1);
+      await pass(60_000);
+      run.harness.session.abortCompaction();
+      await done;
+
+      assert.deepEqual([run.windows[0]!.open, run.waiting(), run.calls("second")], [false, undefined, 0]);
+    },
+  ));
+
+  test("a model asked again gets no second window", () => timed(
+    { settings: { summaryRetries: 1 }, stands: [{ id: "first" }, { id: "second", replies: [summary("BY_SECOND")] }] },
+    async (run) => {
+      const reply = held();
+      run.stand("first").setResponses([reply.step, silent]);
+      const done = run.harness.session.compact();
+      await until("the request", () => run.calls("first") === 1);
+      await pass(60_000);
+      run.windows[0]!.press(ESCAPE);
+      reply.send(down());
+      await settle();
+      await pass(1_000);
+      await until("the retry", () => run.calls("first") === 2);
+      await pass(60_000);
+      assert.equal(run.windows.length, 1);
+      await pass(60_000);
+      await done;
+    },
+  ));
+
+  // A window that arrives after its reason is gone would sit over a finished chat.
+  test("a window the host builds only after the summary arrived closes at once", () => {
+    let buildNow: (() => Promise<undefined>) | undefined;
+    const windowHost = (build: () => Promise<undefined>) => {
+      buildNow = build;
+      return Promise.resolve(undefined);
+    };
+    return timed({ stands: [{ id: "first" }], windowHost }, async (run) => {
+      const reply = held();
+      run.stand("first").setResponses([reply.step]);
+      const done = run.harness.session.compact();
+      await until("the request", () => run.calls("first") === 1);
+      await pass(60_000);
+      reply.send(fauxAssistantMessage("BY_FIRST"));
+      await done;
+      void buildNow!();
+
+      assert.deepEqual(run.windows.map(({ open }) => open), [false]);
+    });
+  });
+
+  const noWindow = () => new Error("no window here");
+  for (const [how, windowHost] of [["refuses", () => Promise.reject(noWindow())], ["throws on", () => { throw noWindow(); }]] as const) {
+    test(`a host that ${how} a window still lets the summary finish`, () => timed(
+      { stands: [{ id: "first" }], windowHost },
+      async (run) => {
+        const reply = held();
+        run.stand("first").setResponses([reply.step]);
+        const done = run.harness.session.compact();
+        await until("the request", () => run.calls("first") === 1);
+        await pass(60_000);
+        reply.send(fauxAssistantMessage("BY_FIRST"));
+        await done;
+
+        assert.match(run.entry()!.summary, /BY_FIRST/);
+      },
+    ));
+  }
+
+  test("with failurePolicy native, a stopped wait hands over to pi and the line says who stopped", () => timed(
+    { settings: { failurePolicy: "native" }, stands: [{ id: "only", replies: [silent] }] },
+    async (run) => {
+      run.harness.provider.setResponses([summary("BY_PI"), summary("BY_PI_SPLIT")]);
+      const done = run.harness.session.compact();
+      await until("the request", () => run.calls("only") === 1);
+      await pass(60_000);
+      run.windows[0]!.press(ENTER);
+      await done;
+
+      const chat = `${run.harness.model.provider}/${run.harness.model.id}`;
+      assert.equal(
+        run.notices[0]![0],
+        `Compaction summary written by ${chat}, the chat model (Pi's own summary), because you stopped waiting for only-provider/only.`,
+      );
+    },
+  ));
+
+  test("stopping the wait for the only model leaves the chat unchanged and says so", () => timed(
+    { stands: [{ id: "only", replies: [silent] }] },
+    async (run) => {
+      const before = run.harness.sessionManager.getEntries().length;
+      const done = assert.rejects(run.harness.session.compact());
+      await until("the request", () => run.calls("only") === 1);
+      await pass(60_000);
+      run.windows[0]!.press(ENTER);
+      await done;
+      await until("the box", () => run.boxes.length === 1);
+
+      assert.equal(run.boxes[0]![0].split("\n")[0], "Not compacted: you stopped waiting for only");
+      assert.equal(run.harness.sessionManager.getEntries().length, before);
+    },
+  ));
+
+  // The terminal UI stops with Escape and names the model in its status line; a window would take its keyboard.
+  test("the terminal UI gets no window and no waiting line", () => timed(
+    { mode: "tui", stands: [{ id: "first", replies: [silent] }, { id: "second", replies: [summary("BY_SECOND")] }] },
+    async (run) => {
+      const done = run.harness.session.compact();
+      await until("the request", () => run.calls("first") === 1);
+      assert.equal(run.waiting(), undefined);
+      await pass(60_000);
+      assert.equal(run.windows.length, 0);
+      await pass(60_000);
+      await done;
+    },
+  ));
+
+  // Intent: the user's ask for a shorter note, so that a small page no longer cuts off how to compact.
+  test("after every model fails the note says how to compact and leaves the reasons to the box", async () => {
+    const run = await start({ settings: { ...OWN_PROMPT, summaryRetries: 0 }, stands: [{ id: "first", replies: [down] }, { id: "second", replies: [broken] }] });
+    try {
+      await assert.rejects(run.harness.session.compact());
+      await until("the note", () => run.note() !== undefined);
+
+      assert.match(run.boxes[0]![0], /first is not answering\. second answered with an error\./);
+      assert.deepEqual(run.note(), [
+        "Not compacted: none of your 2 summary models could write it.",
+        `To compact now with ${run.harness.model.name}: /compact-once`,
+        "To try again: /compact",
+      ]);
+    } finally {
+      await run.harness.close();
+    }
   });
 }

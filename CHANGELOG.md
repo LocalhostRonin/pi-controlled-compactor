@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- Every model listed in `models` can now be asked, so the history being compacted can reach a later one. Before, only
+  the first was used.
+- A listed model that answers with an error is asked twice more before the next one. A usage limit or no credit moves
+  to the next one at once.
+
+### Added
+- Fallback models: when a listed model cannot write the summary, the next listed one is asked. The line after a
+  compaction names the writer and why earlier models were skipped; when all fail, the box and note name each reason.
+- `summaryRetries` (default 2) and `silenceTimeoutSeconds` (default 120) summarizer settings.
+
 ## [0.1.3] - 2026-12-26
 
 With a summary model set and no `prompt` of your own, compaction now writes a short handover note.

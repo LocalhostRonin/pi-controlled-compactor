@@ -185,6 +185,11 @@ const waitForBox = (pi, title) => pi.waitForPane((pane) => pane.includes(title) 
 const boxClosed = (pi) => pi.waitForPane((pane) => !pane.includes("Not now"), "the box to close");
 
 const summarizedBy = (model) => ({ version: 2, default: { summarizer: { mode: "specified", models: [model] } } });
+// One attempt, so each request count in these scenarios is one failed compaction; "next-listed-model-writes" owns retrying.
+const BROKEN_ONCE = {
+  version: 2,
+  default: { summarizer: { mode: "specified", models: ["e2e-summary/broken"], summaryRetries: 0 } },
+};
 const occurrences = (text, part) => text.split(part).length - 1;
 
 /** Scenario-specific Pi settings and chat model; the rest use the defaults. */
@@ -243,8 +248,30 @@ const scenarios = {
     await pi.waitFor(() => pi.shows("Compaction summary written by e2e-summary/second."), "the notice naming the new writer");
   },
 
+  // An error is retried twice by default, then the next listed model writes and the line says why.
+  async "next-listed-model-writes"(pi) {
+    pi.writeConfig({
+      version: 2,
+      default: { summarizer: { mode: "specified", models: ["e2e-summary/broken", "e2e-summary/summary"] } },
+    });
+    await pi.start();
+    await seed(pi);
+    const compaction = await compactAndWait(pi);
+    const asked = pi.summaryRequests();
+    assert(
+      asked.slice(0, 4).join() === "e2e-summary/broken,e2e-summary/broken,e2e-summary/broken,e2e-summary/summary",
+      `three attempts, then the next model (got ${asked.join()})`,
+    );
+    assert(compaction.summary.includes("from e2e-summary/summary"), "the summary comes from the second model");
+    await pi.waitFor(
+      () => pi.shows("Compaction summary written by e2e-summary/summary. Skipped: broken answered with an error."),
+      "the notice naming the writer and the skipped model",
+    );
+    assert(!pi.shows("e2e provider failure"), "the notice repeats no provider text");
+  },
+
   async "failed-compact-offers-the-chat-model-once"(pi) {
-    pi.writeConfig(summarizedBy("e2e-summary/broken"));
+    pi.writeConfig(BROKEN_ONCE);
     await pi.start();
     await seed(pi);
     const modelChanges = pi.modelChanges().length;
@@ -271,7 +298,7 @@ const scenarios = {
   },
 
   async "not-now-leaves-the-note-until-compact-once"(pi) {
-    pi.writeConfig(summarizedBy("e2e-summary/broken"));
+    pi.writeConfig(BROKEN_ONCE);
     await pi.start();
     await seed(pi);
     await pi.type("/compact");
@@ -295,7 +322,7 @@ const scenarios = {
   },
 
   async "failed-automatic-compaction-opens-no-box"(pi) {
-    pi.writeConfig(summarizedBy("e2e-summary/broken"));
+    pi.writeConfig(BROKEN_ONCE);
     await pi.start();
     for (let turn = 1; turn <= 6 && pi.summaryRequests().length === 0; turn++) {
       await pi.prompt(`threshold synthetic prompt ${turn} ${"padding ".repeat(60)}`);
@@ -313,7 +340,10 @@ const scenarios = {
   async "failed-idle-compaction-opens-no-box"(pi) {
     pi.writeConfig({
       version: 2,
-      default: { summarizer: { mode: "specified", models: ["e2e-summary/broken"] }, idle: { enabled: false, minContextTokens: 1 } },
+      default: {
+        summarizer: { mode: "specified", models: ["e2e-summary/broken"], summaryRetries: 0 },
+        idle: { enabled: false, minContextTokens: 1 },
+      },
     });
     await pi.start();
     await pi.type("/compact-idle on 1");

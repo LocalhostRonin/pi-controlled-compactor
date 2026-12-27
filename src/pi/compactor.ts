@@ -2,24 +2,26 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import type { CompactionResult, SessionBeforeCompactEvent } from "@earendil-works/pi-coding-agent";
 import { describeIdleSource, hasProfile, resolveIdle, resolveSummarizer } from "../core/config-resolve.ts";
 import type { LoadedConfig, ModelRef, Selection } from "../core/config-resolve.ts";
+import { attemptAfter, FIRST_ATTEMPT, RETRY_PAUSE_MS } from "../core/attempts.ts";
 import { DEFAULT_SETTINGS } from "../core/config-schema.ts";
 import type { ConfigLayer, Summarizer } from "../core/config-schema.ts";
 import { getSessionProfile, NATIVE_SESSION_PROFILE, SESSION_PROFILE_ENTRY } from "../core/session-profile.ts";
 import type { SessionProfileEntry } from "../core/session-profile.ts";
-import { writerNotice } from "../core/outcome.ts";
+import { skippedBy, writerNotice } from "../core/outcome.ts";
 import type { PiRun } from "../core/outcome.ts";
-import { reasonFromPiError, reasonFromReply } from "../core/failure.ts";
-import type { Failure, FailureReason, NamedModel } from "../core/failure.ts";
+import { headline, noneWroteWords, reasonFromPiError, reasonFromReply, reasonsOf } from "../core/failure.ts";
+import type { Failure, FailureReason, NamedModel, Skipped } from "../core/failure.ts";
 import { compactedUserMessages, recoverySection, stripRecoveryBlocks } from "../core/recovery.ts";
 import { compactStatusLabel } from "../core/status-labels.ts";
 import type { CompactStatusReason } from "../core/status-labels.ts";
-import { CompactInputBudgetError, hasPrompt, interceptsCompaction, summarizerModel, SummaryRejected } from "../core/summary.ts";
+import { CompactInputBudgetError, hasPrompt, interceptsCompaction, summarizerModels, SummaryRejected } from "../core/summary.ts";
 import type { ConfiguredSummarizer } from "../core/summary.ts";
 import { loadConfig, updateUserIdleDefault } from "../store/config-files.ts";
 import { createCompactFailures } from "./compact-failure.ts";
 import type { FailedCompaction, FailurePort, RequestedRun } from "./compact-failure.ts";
 import { createCompactStatusTracker } from "./compact-status.ts";
 import { notifyPerson } from "./diagnostic.ts";
+import { pause, SilentModelError } from "./idle-compact.ts";
 import type { CompactCapability, IdleCompactOptions, IdleCompactScheduler, IdlePort } from "./idle-compact.ts";
 import { summarizeWithPiPrompt } from "./summary-adapter.ts";
 import type { CompactSummaryAdapter, SummarizerPort } from "./summary-adapter.ts";
@@ -81,8 +83,7 @@ function selectionOf(session: SessionPort, profile: string | undefined): Selecti
   return { sessionId: session.sessionId(), profile };
 }
 
-function chooseModel(summarizer: ConfiguredSummarizer, session: SessionPort): Model<Api> {
-  const configured = summarizerModel(summarizer);
+function chooseModel(configured: string | undefined, session: SessionPort): Model<Api> {
   if (configured === undefined) {
     const chat = session.model();
     if (!chat) throw new Error("No chat model is available for configured compaction");
@@ -109,6 +110,8 @@ function validateResult(
   }
 }
 
+const STOPPED_BY_THE_PERSON = { cancel: true } as const;
+
 const VIRTUAL_MODEL_API = "pi-virtual";
 
 function nameOf(model: Model<Api> | undefined): string {
@@ -128,6 +131,7 @@ function readRejection(error: unknown): Rejection {
   try {
     const thrown: unknown = error instanceof Error ? error.message : "";
     const message = String(thrown);
+    if (error instanceof SilentModelError) return { kind: "silent", overBudget: false, refused: undefined, message };
     if (error instanceof CompactInputBudgetError) return { kind: "large", overBudget: true, refused: undefined, message };
     if (error instanceof SummaryRejected) return { kind: error.kind, overBudget: false, refused: error.reason, message };
     return { kind: reasonFromReply(typeof error === "string" ? error : message), overBudget: false, refused: undefined, message };
@@ -142,14 +146,17 @@ function failureReason({ overBudget, refused }: Rejection, writer: string): stri
   return `the request to ${writer} failed`;
 }
 
-function summaryModelOf(summarizer: ConfiguredSummarizer, session: SessionPort): NamedModel | undefined {
-  const configured = summarizerModel(summarizer);
+function namedModel(configured: string | undefined, session: SessionPort): NamedModel | undefined {
   try {
-    const model = chooseModel(summarizer, session);
+    const model = chooseModel(configured, session);
     return { key: `${model.provider}/${model.id}`, name: model.name };
   } catch {
     return configured === undefined ? undefined : { key: configured, name: configured.slice(configured.indexOf("/") + 1) };
   }
+}
+
+function listedModels(summarizer: ConfiguredSummarizer, session: SessionPort): NamedModel[] {
+  return summarizerModels(summarizer).flatMap((configured) => namedModel(configured, session) ?? []);
 }
 
 async function effectiveSummarizer(session: SessionPort, agentDir: string): Promise<Summarizer> {
@@ -164,14 +171,17 @@ async function effectiveSummarizer(session: SessionPort, agentDir: string): Prom
   return resolveSummarizer(config, modelRefOf(session), selectionOf(session, sessionProfile));
 }
 
-async function chatModelSummarizer(session: SessionPort, agentDir: string): Promise<{ summarizer: ConfiguredSummarizer; listed: NamedModel | undefined }> {
-  const plain: ConfiguredSummarizer = { mode: "same-model" };
+async function chatModelSummarizer(session: SessionPort, agentDir: string): Promise<{ summarizer: ConfiguredSummarizer; listed: NamedModel[] | undefined }> {
+  let plain: ConfiguredSummarizer = { mode: "same-model" };
   try {
     const resolved = await effectiveSummarizer(session, agentDir);
+    if (resolved.mode === "native") return { summarizer: plain, listed: undefined };
+    const { silenceTimeoutSeconds } = resolved;
+    plain = { mode: "same-model", ...(silenceTimeoutSeconds === undefined ? {} : { silenceTimeoutSeconds }) };
     if (!interceptsCompaction(resolved)) return { summarizer: plain, listed: undefined };
     return {
       summarizer: { ...plain, prompt: resolved.prompt, thinkingLevel: resolved.thinkingLevel },
-      listed: resolved.mode === "specified" ? summaryModelOf(resolved, session) : undefined,
+      listed: resolved.mode === "specified" ? listedModels(resolved, session) : undefined,
     };
   } catch {
     return { summarizer: plain, listed: undefined };
@@ -186,9 +196,9 @@ function withoutOldRecovery(event: SessionBeforeCompactEvent): SessionBeforeComp
 
 const GENERIC_SUMMARIZER_LABEL = "configured summarizer";
 
-function summarizerStatusDetail(session: SessionPort, summarizer: ConfiguredSummarizer): string {
+function summarizerStatusDetail(session: SessionPort, configured: string | undefined): string {
   try {
-    return chooseModel(summarizer, session).id;
+    return chooseModel(configured, session).id;
   } catch {
     return GENERIC_SUMMARIZER_LABEL;
   }
@@ -202,11 +212,14 @@ async function runConfiguredSummary(
   event: SessionBeforeCompactEvent,
   session: SessionPort,
   summarizer: ConfiguredSummarizer,
+  configured: string | undefined,
   adapter: CompactSummaryAdapter,
   piPrompt: boolean,
+  skipped: readonly Skipped[],
 ): Promise<CompactionResult> {
-  const model = chooseModel(summarizer, session);
-  const request = { event: withoutOldRecovery(event), session: session.summarizer, model };
+  const model = chooseModel(configured, session);
+  const silenceLimitMs = (summarizer.silenceTimeoutSeconds ?? DEFAULT_SETTINGS.attempts.silenceTimeoutSeconds) * 1_000;
+  const request = { event: withoutOldRecovery(event), session: session.summarizer, model, silenceLimitMs };
   const result = piPrompt
     ? await summarizeWithPiPrompt({ ...request, summarizer })
     : await adapter.summarize({ ...request, summarizer });
@@ -221,8 +234,70 @@ async function runConfiguredSummary(
   return {
     ...result,
     summary,
-    details: { ...(result.details && typeof result.details === "object" ? result.details : {}), writtenBy: writer },
+    details: {
+      ...(result.details && typeof result.details === "object" ? result.details : {}),
+      writtenBy: writer,
+      ...(skipped.length === 0 ? {} : { skipped: skipped.map((model) => reasonsOf([model])) }),
+    },
   };
+}
+
+interface NoWriter {
+  ok: false;
+  last: Rejection;
+  failed: NamedModel | undefined;
+  skipped: Skipped[];
+}
+
+type ChainOutcome = { ok: true; compaction: CompactionResult; writer: NamedModel | undefined } | NoWriter;
+
+interface Chain {
+  event: SessionBeforeCompactEvent;
+  session: SessionPort;
+  summarizer: ConfiguredSummarizer;
+  adapter: CompactSummaryAdapter;
+  retries: number;
+  piPrompt: boolean;
+  announce: (configured: string | undefined) => void;
+}
+
+async function askInTurn({ event, session, summarizer, adapter, retries, piPrompt, announce }: Chain): Promise<ChainOutcome> {
+  const models = summarizerModels(summarizer);
+  const skipped: Skipped[] = [];
+  let attempt = FIRST_ATTEMPT;
+  for (;;) {
+    const configured = models[attempt.model];
+    announce(configured);
+    try {
+      const compaction = await runConfiguredSummary(event, session, summarizer, configured, adapter, piPrompt, skipped);
+      return { ok: true, compaction, writer: namedModel(configured, session) };
+    } catch (error) {
+      event.signal.throwIfAborted();
+      const rejection = readRejection(error);
+      const next = attemptAfter(attempt, rejection.kind, { models: models.length, retries });
+      if (next?.model !== attempt.model) skipped.push({ model: namedModel(configured, session), reason: rejection.kind });
+      if (next === undefined) return { ok: false, last: rejection, failed: skipped.at(-1)?.model, skipped };
+      if (next.model === attempt.model) await pause(RETRY_PAUSE_MS, event.signal);
+      attempt = next;
+    }
+  }
+}
+
+function nobodyWrote(outcome: NoWriter, listed: readonly NamedModel[]): Failure {
+  return {
+    reason: outcome.last.kind,
+    failed: outcome.failed,
+    listed,
+    ...(outcome.skipped.length > 1 ? { noneWrote: outcome.skipped } : {}),
+  };
+}
+
+function handoffReason(outcome: NoWriter, summarizer: ConfiguredSummarizer, session: SessionPort): string {
+  if (outcome.skipped.length > 1) {
+    const reasons = outcome.skipped.map(({ model, reason }) => headline(reason, model)).join("; ");
+    return `${noneWroteWords(outcome.skipped.length)} (${reasons})`;
+  }
+  return failureReason(outcome.last, summarizerModels(summarizer)[0] ?? nameOf(session.model()));
 }
 
 function getCurrentSessionProfile(session: SessionPort): string | undefined {
@@ -332,19 +407,19 @@ export async function resolveIdlePolicy(agentDir: string, session: SessionPort):
 export function createCompactor({ agentDir, adapter, idle }: CompactorOptions): Compactor {
   const status = createCompactStatusTracker();
   const failures = createCompactFailures(status);
-  let piRun: (PiRun & { chat: NamedModel | undefined; listed?: NamedModel | undefined; listedReason?: FailureReason }) | undefined;
+  let piRun: (PiRun & { chat: NamedModel | undefined; listed?: readonly NamedModel[] | undefined; triedFirst?: readonly Skipped[] }) | undefined;
   let focus: string | undefined;
-  let written: Pick<Failure, "failed" | "listed"> | undefined;
+  let writtenModels: Pick<Failure, "failed" | "listed"> | undefined;
   let canceled: FailedCompaction | undefined;
   let automatic = false;
-  const passToPi = (session: SessionPort, because?: string, listed?: NamedModel, listedReason?: FailureReason): void => {
+  const passToPi = (session: SessionPort, because?: string, listed?: readonly NamedModel[], triedFirst?: readonly Skipped[]): void => {
     status.clearOnNativePassThrough(session);
     piRun = {
       writer: nameOf(session.model()),
       chat: session.chatModel(),
       ...(because === undefined ? {} : { because }),
       ...(listed === undefined ? {} : { listed }),
-      ...(listedReason === undefined ? {} : { listedReason }),
+      ...(triedFirst === undefined ? {} : { triedFirst }),
     };
   };
   const summarize = async (
@@ -352,15 +427,22 @@ export function createCompactor({ agentDir, adapter, idle }: CompactorOptions): 
     session: SessionPort,
     summarizer: ConfiguredSummarizer,
     trigger: CompactStatusReason,
+    retries: number,
     piPrompt = false,
-  ): Promise<CompactionResult> => {
-    status.begin(session, compactStatusLabel(trigger, summarizerStatusDetail(session, summarizer)));
-    return runConfiguredSummary(event, session, summarizer, adapter, piPrompt);
-  };
+  ): Promise<ChainOutcome> =>
+    askInTurn({
+      event,
+      session,
+      summarizer,
+      adapter,
+      retries,
+      piPrompt,
+      announce: (configured) => status.begin(session, compactStatusLabel(trigger, summarizerStatusDetail(session, configured))),
+    });
   const refuseStaleRequest = (
     event: SessionBeforeCompactEvent,
     session: SessionPort,
-    listed: NamedModel | undefined,
+    listed: readonly NamedModel[] | undefined,
     settingsResolved = false,
   ): BeforeCompactDecision => {
     const standing = failures.standing();
@@ -373,7 +455,7 @@ export function createCompactor({ agentDir, adapter, idle }: CompactorOptions): 
       : "The models changed after you asked for that. Nothing was compacted.";
     if (failure) {
       canceled = {
-        failure: listed === undefined ? failure : { ...failure, listed, listedReason: undefined },
+        failure: listed === undefined ? failure : { ...failure, listed, triedFirst: undefined },
         automatic: false,
         instructions: event.customInstructions,
         detail,
@@ -387,23 +469,24 @@ export function createCompactor({ agentDir, adapter, idle }: CompactorOptions): 
     const { summarizer, listed } = await chatModelSummarizer(session, agentDir);
     try {
       const noSummaryModelSet = listed === undefined && !hasPrompt(summarizer);
-      const compaction = await summarize(event, session, summarizer, "manual", noSummaryModelSet);
-      const writer = session.chatModel();
-      written = { failed: writer, listed: listed ?? writer };
-      return { compaction };
-    } catch (error) {
-      if (event.signal.aborted) return { cancel: true };
-      const rejection = readRejection(error);
-      if (rejection.overBudget) {
-        passToPi(session, failureReason(rejection, nameOf(session.model())), listed);
+      const outcome = await summarize(event, session, summarizer, "manual", 0, noSummaryModelSet);
+      const chat = session.chatModel();
+      if (outcome.ok) {
+        writtenModels = { failed: chat, listed };
+        return { compaction: outcome.compaction };
+      }
+      if (outcome.last.overBudget) {
+        passToPi(session, failureReason(outcome.last, nameOf(session.model())), listed);
         return undefined;
       }
       canceled = {
-        failure: { reason: rejection.kind, failed: session.chatModel(), listed },
+        failure: { reason: outcome.last.kind, failed: chat, listed },
         automatic: false,
         instructions: event.customInstructions,
       };
       return { cancel: true };
+    } catch {
+      return STOPPED_BY_THE_PERSON;
     }
   };
   return {
@@ -417,12 +500,13 @@ export function createCompactor({ agentDir, adapter, idle }: CompactorOptions): 
       const requested: RequestedRun | undefined = event.reason === "manual" ? taken : undefined;
       automatic = idleTriggered || event.reason !== "manual";
       piRun = undefined;
-      written = undefined;
+      writtenModels = undefined;
       canceled = undefined;
       focus = event.customInstructions;
       status.clearWriter(session);
       if (requested?.once) {
-        const stale = requested.advertised !== undefined && requested.advertised !== chatAlreadyFixed?.key;
+        const shown = requested.advertised;
+        const stale = shown.length > 0 && (chatAlreadyFixed === undefined || !shown.includes(chatAlreadyFixed.key));
         return stale ? refuseStaleRequest(event, session, undefined, await effectiveSummarizer(session, agentDir).then(() => true, () => false)) : compactWithChatModel(event, session);
       }
       let summarizer: Summarizer;
@@ -441,10 +525,12 @@ export function createCompactor({ agentDir, adapter, idle }: CompactorOptions): 
         return { cancel: true };
       }
 
-      const listing = interceptsCompaction(summarizer) && summarizerModel(summarizer) !== undefined ? summarizer : undefined;
-      const askedKey = listing ? summarizerModel(listing) : chatAlreadyFixed?.key;
-      if (requested && requested.advertised !== askedKey) {
-        return refuseStaleRequest(event, session, listing ? summaryModelOf(listing, session) : chatAlreadyFixed, true);
+      const listing = interceptsCompaction(summarizer) && summarizer.mode === "specified" ? summarizer : undefined;
+      const chatOnly = chatAlreadyFixed ? [chatAlreadyFixed] : [];
+      const asked = listing ? listing.models : chatOnly.map(({ key }) => key);
+      if (requested && asked.some((key) => !requested.advertised.includes(key))) {
+        const named = listing ? listedModels(listing, session) : chatOnly;
+        return refuseStaleRequest(event, session, named, true);
       }
 
       if (!interceptsCompaction(summarizer)) {
@@ -453,20 +539,21 @@ export function createCompactor({ agentDir, adapter, idle }: CompactorOptions): 
       }
 
       try {
-        const compaction = await summarize(event, session, summarizer, idleTriggered ? "idle" : event.reason);
-        const writer = summaryModelOf(summarizer, session);
-        written = { failed: writer, listed: writer };
-        return { compaction };
-      } catch (error) {
-        if (event.signal.aborted) return { cancel: true };
-        const listed = summaryModelOf(summarizer, session);
-        const rejection = readRejection(error);
+        const retries = summarizer.summaryRetries ?? DEFAULT_SETTINGS.attempts.summaryRetries;
+        const outcome = await summarize(event, session, summarizer, idleTriggered ? "idle" : event.reason, retries);
+        if (outcome.ok) {
+          writtenModels = { failed: outcome.writer, listed: listedModels(summarizer, session) };
+          return { compaction: outcome.compaction };
+        }
+        const listed = listedModels(summarizer, session);
         if (summarizer.failurePolicy === "native") {
-          passToPi(session, failureReason(rejection, summarizerModel(summarizer) ?? nameOf(session.model())), listed, rejection.kind);
+          passToPi(session, handoffReason(outcome, summarizer, session), listed, outcome.skipped);
           return undefined;
         }
-        canceled = { failure: { reason: rejection.kind, failed: listed, listed }, automatic, instructions: event.customInstructions };
+        canceled = { failure: nobodyWrote(outcome, listed), automatic, instructions: event.customInstructions };
         return { cancel: true };
+      } catch {
+        return STOPPED_BY_THE_PERSON;
       }
     },
     afterCompact(event, session) {
@@ -474,14 +561,15 @@ export function createCompactor({ agentDir, adapter, idle }: CompactorOptions): 
       status.handleCompact(session);
       const droppedOneTime = failures.succeeded(session);
       canceled = undefined;
-      const written = writerNotice({
+      const line = writerNotice({
         fromExtension: event.fromExtension,
         details: event.compactionEntry.details,
         chatModel: piRun?.writer ?? nameOf(session.model()),
         because: piRun?.because,
       });
-      const notice = droppedOneTime ? `${written} This chat was compacted first, so the waiting one-time compaction was dropped.` : written;
-      const level = piRun?.because === undefined ? "info" : "warning";
+      const notice = droppedOneTime ? `${line} This chat was compacted first, so the waiting one-time compaction was dropped.` : line;
+      const fellBack = piRun?.because !== undefined || (event.fromExtension && skippedBy(event.compactionEntry.details) !== "");
+      const level = fellBack ? "warning" : "info";
       piRun = undefined;
       if (session.mode() === "tui") status.showWriter(session, notice);
       else notifyPerson(session, notice, level);
@@ -495,11 +583,11 @@ export function createCompactor({ agentDir, adapter, idle }: CompactorOptions): 
       if (event.errorMessage !== undefined) {
         const unprompted = automatic || event.reason !== "manual";
         if (event.fromExtension) {
-          failed = { failure: { reason: "unsaved", ...written }, automatic: unprompted, instructions: focus };
+          failed = { failure: { reason: "unsaved", ...writtenModels }, automatic: unprompted, instructions: focus };
         } else if (piRun) {
           const reason = reasonFromPiError(event.errorMessage);
           failed = {
-            failure: { reason, failed: piRun.chat, listed: piRun.listed, listedReason: piRun.listedReason },
+            failure: { reason, failed: piRun.chat, listed: piRun.listed, triedFirst: piRun.triedFirst },
             automatic: unprompted,
             instructions: focus,
           };

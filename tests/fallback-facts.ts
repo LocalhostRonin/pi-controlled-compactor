@@ -538,6 +538,8 @@ export function defineFallbackFacts(test: (name: string, run: () => Promise<void
       const second = run.stand("second");
       second.setResponses([reply.step]);
       const done = run.harness.session.compact();
+      // The silence clock starts with the request, and a settings file is read first: moving the clock sooner moves nothing.
+      await until("the first request", () => run.calls("first") === 1);
       await pass(119_999);
       assert.equal(run.calls("second"), 0);
       await pass(1);

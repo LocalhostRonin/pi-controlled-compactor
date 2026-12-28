@@ -1,6 +1,6 @@
 {
   "name": "pi-controlled-compactor",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Tinker with how Pi compacts: pick the summarizer model and prompt, compact idle sessions, and let the chat model brief a cheaper summarizer.",
   "keywords": [
     "pi-package",

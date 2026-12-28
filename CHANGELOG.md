@@ -6,7 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.1.4] - 2026-12-28
+## [0.1.5] - 2026-12-28
+
+0.1.4 was tagged on GitHub but never reached npm. 0.1.5 carries its changes, listed below; anyone using the extension
+sees no difference between the two. The only other change is a fix to one test.
 
 **Every model listed in `models` can now receive the chat history being compacted.** A later model is asked when an
 earlier one cannot write the summary. Check your list before updating, and keep only providers you trust with that data.
@@ -35,6 +38,10 @@ earlier one cannot write the summary. Check your list before updating, and keep 
   finished.
 - RPC hosts name the summary model being waited for. After 60 seconds of silence a window offers to stop waiting for
   it and ask the next one.
+
+## [0.1.4] - 2026-12-28
+
+Tagged on GitHub and never published to npm. Its changes are listed under 0.1.5.
 
 ## [0.1.3] - 2026-12-26
 

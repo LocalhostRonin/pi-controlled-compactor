@@ -6,6 +6,18 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-28
+
+**Every model listed in `models` can now receive the chat history being compacted.** A later model is asked when an
+earlier one cannot write the summary. Check your list before updating, and keep only providers you trust with that data.
+
+### Known limits
+- Fallbacks are tested with stand-in models; this version has not been tried with real providers.
+- In RPC hosts, the window that offers to stop waiting can replace another extension's window, and does not name its
+  chat.
+- The later request that shortens a very long note gets no such window.
+- Version 0.1.3 and older refuse the new settings keys. Update first, then add them.
+
 ### Changed
 - Every model listed in `models` can now be asked, so the history being compacted can reach a later one. Before, only
   the first was used.
